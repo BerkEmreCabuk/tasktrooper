@@ -39,6 +39,7 @@ import (
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/llm"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/local/appiumhub"
 	desktopadapter "github.com/makifbaysal/tasktrooper/server/internal/adapter/local/desktop"
+	figcraftcli "github.com/makifbaysal/tasktrooper/server/internal/adapter/local/figcraft"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/local/ghrunner"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/local/localdevice"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/local/localtoolchain"
@@ -53,7 +54,6 @@ import (
 	browsertools "github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/browser"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/clarification"
 	"github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/code"
-	figcraftcli "github.com/makifbaysal/tasktrooper/server/internal/adapter/local/figcraft"
 	designfiletools "github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/designfile"
 	designsystemtools "github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/designsystem"
 	memorytools "github.com/makifbaysal/tasktrooper/server/internal/adapter/tools/memory"
@@ -255,6 +255,9 @@ type Options struct {
 	// APIKey is the bearer token every request must carry, kept out of
 	// config.yml so it can be scrubbed after boot and re-applied on reload.
 	APIKey string
+	// SecretsKey is the MCP_SECRETS_KEY value. Empty falls back to the
+	// environment.
+	SecretsKey string
 	// CORSOrigins are the origins allowed to call this server: the UI is
 	// cross-origin from it in both the desktop bundle (app://tasktrooper) and
 	// a checkout (the Vite dev server).
@@ -386,7 +389,11 @@ func (e *engine) remoteAccessService() *remoteaccess.Service {
 	return remoteaccess.New(pgstore.NewRemoteAccessStore(e.pgDB), version)
 }
 
-func (e *engine) initSecretsCipher() {
+func (e *engine) initSecretsCipher(secretsKey string) {
+	if secretsKey != "" {
+		e.secretsCipher, e.secretsCipherErr = secrets.NewCipherFromSecret(secretsKey)
+		return
+	}
 	e.secretsCipher, e.secretsCipherErr = secrets.NewCipherFromEnv()
 }
 
@@ -485,7 +492,7 @@ func Run(ctx context.Context, opts Options) (*Server, error) {
 	// takes MCP_SECRETS_KEY, otherwise re-read on every reload. buildHandler
 	// starts the job worker and board dispatcher, so an agent-run child can
 	// exist right after — it must never exist while the secrets are reachable.
-	e.initSecretsCipher()
+	e.initSecretsCipher(opts.SecretsKey)
 	scrubProcessSecrets()
 	if err := denyProcEnvironReads(); err != nil {
 		// Not fatal: the scrubs above still hold; a /proc reader only sees what
@@ -556,6 +563,10 @@ func Run(ctx context.Context, opts Options) (*Server, error) {
 	}
 
 	app := fiber.New(fiber.Config{
+		// Off, c.Get and the rest return strings that point into the request's
+		// buffer, which the next request overwrites: an identity or an id that a
+		// handler hands to a goroutine turned into another request's bytes.
+		Immutable: true,
 		// Off, the router lowercases a path while c.Path() returns the raw one,
 		// so `/V1/settings` reached the settings handler while isPublicPath
 		// matched neither rule — an unauthenticated request onto a configuration
@@ -2482,11 +2493,11 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 					if err != nil {
 						return fmt.Errorf("storeops: push secret: resolving github token: %w", err)
 					}
-					info, err := gitClient.TaskGitInfo(ctx, repo.RootPath)
+					ghOwner, ghRepo, err := repoCoordinates(ctx, gitClient, repo)
 					if err != nil {
 						return fmt.Errorf("storeops: push secret: resolving repository git info: %w", err)
 					}
-					return githubapi.PutRepoSecret(ctx, token, info.Owner, info.Repo, name, value)
+					return githubapi.PutRepoSecret(ctx, token, ghOwner, ghRepo, name, value)
 				},
 				Repos:    repositoryStore,
 				Tasks:    repositorySvc,
@@ -2497,6 +2508,9 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 			// success or failure. Unconditional — writing an audit row never
 			// depends on the cipher or a credential being present.
 			storeOpsSvc.SetAuditor(pgstore.NewOpsAuditStore(e.pgDB))
+			for _, tool := range opstools.NewStoreReviewExecutors(storeOpsSvc) {
+				e.reg.Register(tool)
+			}
 
 			// Engine probes are closures rather than port interfaces because they exist
 			// only to let the application ask an adapter a yes/no it must not
@@ -2513,11 +2527,11 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 					if err != nil {
 						return fmt.Errorf("storeops: resolving github token: %w", err)
 					}
-					info, err := gitClient.TaskGitInfo(ctx, repo.RootPath)
+					ghOwner, ghRepo, err := repoCoordinates(ctx, gitClient, repo)
 					if err != nil {
 						return fmt.Errorf("storeops: resolving repository git info: %w", err)
 					}
-					jobs, err := githubapi.ParseWorkflowJobs(ctx, token, info.Owner, info.Repo)
+					jobs, err := githubapi.ParseWorkflowJobs(ctx, token, ghOwner, ghRepo)
 					if err != nil {
 						return err
 					}
@@ -2621,11 +2635,11 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 					if err != nil {
 						return "", err
 					}
-					info, err := gitClient.TaskGitInfo(ctx, repo.RootPath)
+					ghOwner, ghRepo, err := repoCoordinates(ctx, gitClient, repo)
 					if err != nil {
 						return "", err
 					}
-					return githubapi.NewPRAPI().BranchHeadSHA(ctx, token, info.Owner, info.Repo, branch)
+					return githubapi.NewPRAPI().BranchHeadSHA(ctx, token, ghOwner, ghRepo, branch)
 				}
 			}
 			testBuildDeps := storeops.TestBuildDeps{
@@ -2647,13 +2661,13 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 					if err != nil {
 						return "", "", "", "", fmt.Errorf("resolving github token: %w", err)
 					}
-					info, err := gitClient.TaskGitInfo(ctx, repo.RootPath)
+					ghOwner, ghRepo, err := repoCoordinates(ctx, gitClient, repo)
 					if err != nil {
 						return "", "", "", "", fmt.Errorf("resolving repository git info: %w", err)
 					}
 					// "" makes the builder ask GitHub: the root checkout's current
 					// branch is not necessarily the default one.
-					return token, info.Owner, info.Repo, "", nil
+					return token, ghOwner, ghRepo, "", nil
 				})
 			}
 			storeOpsSvc.SetTestBuilds(testBuildDeps)
@@ -2701,11 +2715,11 @@ func (e *engine) buildHandler(ctx context.Context, opts Options) *httpadapter.Ha
 					if gitClient == nil {
 						return "", "", fmt.Errorf("deployops: git client not configured")
 					}
-					info, err := gitClient.TaskGitInfo(ctx, repo.RootPath)
+					ghOwner, ghRepo, err := repoCoordinates(ctx, gitClient, repo)
 					if err != nil {
 						return "", "", fmt.Errorf("deployops: resolving repository git info: %w", err)
 					}
-					return info.Owner, info.Repo, nil
+					return ghOwner, ghRepo, nil
 				}
 				deployOpsSvc.SetRepoResolver(resolveRepoCoordinates)
 				e.deployOpsSvc = deployOpsSvc

@@ -10,6 +10,7 @@ import {
   type RemoteAccessConfigureRequest,
   type RemoteAccessNgrokConnectRequest,
 } from "../ipc/channels.js";
+import type { ReflectionPairing } from "./config/reflection-consent.js";
 import type {
   HostOverrides,
   HostPreferences,
@@ -20,13 +21,16 @@ import type {
 import type {
   AccountMode,
   AccountState,
+  AgentDevicesState,
   AnalyticsState,
   AppInfo,
   CloudStatus,
   Diagnostics,
   LogLine,
   PreflightReport,
+  RunActivityPage,
   McpServersState,
+  ReflectionConsentState,
   ProviderKeysState,
   RemoteAccessState,
   RemoteBinaryDetection,
@@ -45,6 +49,7 @@ import type {
 import type { McpServerConsent } from "./keys/keys.js";
 import {
   ValidationError,
+  validateAgentDevicesSet,
   validateAnalyticsIdentify,
   validateAnalyticsSet,
   validateAnalyticsTrack,
@@ -64,6 +69,7 @@ import {
   validatePreferences,
   validatePreflightRequest,
   validateRestartChild,
+  validateRunActivity,
   validateRemoteAccessConfigure,
   validateRemoteAccessNgrokConnect,
   validateRemoteAccessProvider,
@@ -133,6 +139,15 @@ export interface IpcServices {
   accountMcpConsent(request: McpServerSetRequest): McpServerConsent | null;
   /** The native "Add the MCP server …?" dialog; true when the person agreed. */
   confirmMcpServer(consent: McpServerConsent): Promise<boolean>;
+  /** Whether the person of this pairing accepted reflection on this computer. */
+  accountReflectionState(): ReflectionConsentState;
+  /** Whose yes it would be, read before the dialog asks for it; null when not paired. */
+  accountReflectionPairing(): ReflectionPairing | null;
+  /** Throws when the computer was paired anew while the person was asked. */
+  accountReflectionAccept(asked: ReflectionPairing): void;
+  accountReflectionWithdraw(): void;
+  /** The native dialog that asks for it; true when the person agreed. */
+  confirmReflection(): Promise<boolean>;
 
   voiceCapabilities(): Promise<VoiceCapabilities>;
   voiceListenStart(lang: VoiceLanguage): { id: string };
@@ -141,6 +156,11 @@ export interface IpcServices {
   voiceListenCancel(id: string): void;
   voiceSpeak(lang: VoiceLanguage, text: string, speed: number, voice: VoiceChoice): Promise<{ id: string }>;
   voiceSpeakCancel(id: string): void;
+
+  agentDevices(): AgentDevicesState;
+  setAgentDevices(on: boolean): AgentDevicesState;
+  /** The native "Let agents use …?" dialog; true when the person agreed. */
+  confirmAgentDevices(): Promise<boolean>;
 
   analyticsState(): AnalyticsState;
   setAnalytics(on: boolean): AnalyticsState;
@@ -180,6 +200,9 @@ export interface IpcServices {
   unpair(): Promise<HostRunnerSnapshot>;
   pairingInfo(): RunnerPairingSummary | null;
   restartRunner(): Promise<HostRunnerSnapshot>;
+  wakeRunner(): void;
+  runnerListening(): void;
+  runActivity(runId: string, afterSeq: number): Promise<RunActivityPage>;
 
   getSettings(): HostSettings;
   setPreferences(patch: HostPreferences): Promise<HostSettings>;
@@ -410,6 +433,40 @@ export function registerIpc(services: IpcServices, guard: SenderGuard): void {
     return services.accountMcpRemove(name);
   });
 
+  /**
+   * The company's reflection runs on this computer only after the person said
+   * so in a native dialog; the page can ask for it, and can always withdraw.
+   */
+  const reflectionAccountOnly = (): void => {
+    if (services.accountMode() !== "account") throw new Error("Reflection runs in account mode only.");
+  };
+  cloud(CLOUD_CHANNELS.accountReflectionGet, () => {
+    reflectionAccountOnly();
+    return services.accountReflectionState();
+  });
+  let confirmingReflection = false;
+  cloud(CLOUD_CHANNELS.accountReflectionAccept, async () => {
+    reflectionAccountOnly();
+    const state = services.accountReflectionState();
+    if (state.accepted) return state;
+    const asked = services.accountReflectionPairing();
+    if (!asked) throw new Error("This computer is not paired.");
+    if (confirmingReflection) throw new Error("busy");
+    confirmingReflection = true;
+    try {
+      if (!(await services.confirmReflection())) throw new Error("declined");
+    } finally {
+      confirmingReflection = false;
+    }
+    services.accountReflectionAccept(asked);
+    return services.accountReflectionState();
+  });
+  cloud(CLOUD_CHANNELS.accountReflectionWithdraw, () => {
+    reflectionAccountOnly();
+    services.accountReflectionWithdraw();
+    return services.accountReflectionState();
+  });
+
   cloud(CLOUD_CHANNELS.runnerSnapshot, () => services.runnerSnapshot());
   cloud(CLOUD_CHANNELS.runnerConnect, () => services.connect());
   cloud(CLOUD_CHANNELS.runnerDisconnect, () => services.disconnect());
@@ -426,6 +483,17 @@ export function registerIpc(services: IpcServices, guard: SenderGuard): void {
   cloud(CLOUD_CHANNELS.runnerUnpair, () => services.unpair());
   cloud(CLOUD_CHANNELS.runnerPairingInfo, () => services.pairingInfo());
   cloud(CLOUD_CHANNELS.runnerRestart, () => services.restartRunner());
+  cloud(CLOUD_CHANNELS.runnerWake, () => {
+    services.wakeRunner();
+  });
+  cloud(CLOUD_CHANNELS.runnerListening, () => {
+    services.runnerListening();
+  });
+  cloud(CLOUD_CHANNELS.runnerRunActivity, (payload) => {
+    if (services.accountMode() !== "account") throw new Error("A run's steps are read from this computer in account mode only.");
+    const { runId, afterSeq } = validateRunActivity(payload);
+    return services.runActivity(runId, afterSeq);
+  });
 
   cloud(CLOUD_CHANNELS.settingsGet, () => services.getSettings());
   cloud(CLOUD_CHANNELS.settingsSetPreferences, (payload) => services.setPreferences(validatePreferences(payload)));
@@ -465,6 +533,27 @@ export function registerIpc(services: IpcServices, guard: SenderGuard): void {
   });
   cloud(CLOUD_CHANNELS.voiceSpeakCancel, (payload) => {
     services.voiceSpeakCancel(validateVoiceId(payload).id);
+  });
+
+  let confirmingDevices = false;
+  cloud(CLOUD_CHANNELS.agentDevicesGet, () => {
+    accountOnly();
+    return services.agentDevices();
+  });
+  cloud(CLOUD_CHANNELS.agentDevicesSet, async (payload) => {
+    const { on } = validateAgentDevicesSet(payload);
+    accountOnly();
+    if (on && !services.agentDevices().allowed) {
+      if (confirmingDevices) throw new Error("busy");
+      confirmingDevices = true;
+      try {
+        if (!(await services.confirmAgentDevices())) throw new Error("declined");
+        accountOnly(); // signed out while it was open
+      } finally {
+        confirmingDevices = false;
+      }
+    }
+    return services.setAgentDevices(on);
   });
 
   // Both modes: Settings → General is the one place this switch lives — the

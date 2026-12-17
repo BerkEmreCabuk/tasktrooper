@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/makifbaysal/tasktrooper/server/internal/application/registry"
 	"github.com/makifbaysal/tasktrooper/server/internal/domain"
 	"github.com/rs/zerolog/log"
 )
@@ -228,8 +229,15 @@ func (s *SessionStore) UpdateCLISessionID(ctx context.Context, id uuid.UUID, cli
 	return nil
 }
 
+// parkedTurnRequest is what quota_pending_request holds: the request, and who
+// sent it.
+type parkedTurnRequest struct {
+	domain.SessionMessageRequest
+	MemberUID string `json:"member_uid,omitempty"`
+}
+
 func (s *SessionStore) ParkPendingTurn(ctx context.Context, sessionID uuid.UUID, req domain.SessionMessageRequest, policy domain.ToolPolicy, resumeAt time.Time) error {
-	reqJSON, err := json.Marshal(req)
+	reqJSON, err := json.Marshal(parkedTurnRequest{SessionMessageRequest: req, MemberUID: registry.ActorUserIDFromContext(ctx)})
 	if err != nil {
 		return fmt.Errorf("marshal pending session turn request: %w", err)
 	}
@@ -285,9 +293,11 @@ func (s *SessionStore) TakePendingSessionTurn(ctx context.Context, now time.Time
 		return domain.PendingSessionTurn{}, false, fmt.Errorf("take pending session turn: %w", err)
 	}
 	pending := domain.PendingSessionTurn{SessionID: sessionID, ResumeAt: resumeAt}
-	if err := json.Unmarshal(reqJSON, &pending.Request); err != nil {
+	var parked parkedTurnRequest
+	if err := json.Unmarshal(reqJSON, &parked); err != nil {
 		return domain.PendingSessionTurn{}, false, fmt.Errorf("unmarshal pending session turn request: %w", err)
 	}
+	pending.Request, pending.MemberUID = parked.SessionMessageRequest, parked.MemberUID
 	if err := json.Unmarshal(policyJSON, &pending.Policy); err != nil {
 		return domain.PendingSessionTurn{}, false, fmt.Errorf("unmarshal pending session turn policy: %w", err)
 	}
@@ -416,7 +426,7 @@ func (s *SessionStore) scanSessions(ctx context.Context, rows interface {
 
 func (s *SessionStore) ListMessages(ctx context.Context, sessionID uuid.UUID) ([]domain.SessionMessage, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, session_id, role, content, tool_calls, clarification, created_at
+		SELECT id, session_id, role, content, tool_calls, clarification, created_at, hidden
 		FROM session_messages WHERE session_id = $1 ORDER BY created_at ASC
 	`, sessionID)
 	if err != nil {
@@ -428,7 +438,7 @@ func (s *SessionStore) ListMessages(ctx context.Context, sessionID uuid.UUID) ([
 	for rows.Next() {
 		var m domain.SessionMessage
 		var clarification []byte
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ToolCalls, &clarification, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ToolCalls, &clarification, &m.CreatedAt, &m.Hidden); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		if len(clarification) > 0 {
@@ -443,14 +453,22 @@ func (s *SessionStore) ListMessages(ctx context.Context, sessionID uuid.UUID) ([
 }
 
 func (s *SessionStore) AppendMessage(ctx context.Context, sessionID uuid.UUID, role domain.Role, content string, toolCalls []byte, clarification []byte) (domain.SessionMessage, error) {
+	return s.appendMessage(ctx, sessionID, role, content, toolCalls, clarification, false)
+}
+
+func (s *SessionStore) AppendHiddenMessage(ctx context.Context, sessionID uuid.UUID, role domain.Role, content string) (domain.SessionMessage, error) {
+	return s.appendMessage(ctx, sessionID, role, content, nil, nil, true)
+}
+
+func (s *SessionStore) appendMessage(ctx context.Context, sessionID uuid.UUID, role domain.Role, content string, toolCalls []byte, clarification []byte, hidden bool) (domain.SessionMessage, error) {
 	var m domain.SessionMessage
 	var clarificationOut []byte
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO session_messages (session_id, role, content, tool_calls, clarification)
-		VALUES ($1, $2, $3, $4, $5)
-		RETURNING id, session_id, role, content, tool_calls, clarification, created_at
-	`, sessionID, string(role), content, toolCalls, clarification).Scan(
-		&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ToolCalls, &clarificationOut, &m.CreatedAt,
+		INSERT INTO session_messages (session_id, role, content, tool_calls, clarification, hidden)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, session_id, role, content, tool_calls, clarification, created_at, hidden
+	`, sessionID, string(role), content, toolCalls, clarification, hidden).Scan(
+		&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ToolCalls, &clarificationOut, &m.CreatedAt, &m.Hidden,
 	)
 	if err != nil {
 		return domain.SessionMessage{}, fmt.Errorf("append message: %w", err)

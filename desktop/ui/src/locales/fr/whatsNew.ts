@@ -8,6 +8,36 @@ export const whatsNew = {
     help: "Découvrez ce qui a changé dans la dernière version de TaskTrooper.",
     open: "Afficher les nouveautés",
   },
+  v0_3_23: {
+    title: "Ajoutez un projet en une étape, suivez une exécution en direct, l'étude d'audience tourne sur votre ordinateur",
+    items: {
+      addProject: "Ajouter un dépôt se fait en une étape : choisissez la source et la configuration se lance seule. La page du dépôt commence par ce qui vous attend.",
+      liveSteps: "Une tâche exécutée sur votre ordinateur affiche ses étapes en direct dans le panneau de la tâche, au lieu de rester en file d'attente.",
+      audienceOnPc: "Avec un compte, les audiences, les études et les rapports sont rédigés sur votre propre ordinateur, avec votre propre agent.",
+      toolsReady: "Les agents ne commencent plus une discussion ou une tâche sans les outils du tableau ; le PM ne répond plus qu'un outil est hors de portée.",
+    },
+  },
+  v0_3_22: {
+    title: "L'index de code aboutit sur chaque dépôt, le PM lit les avis des stores, macOS 13 au minimum",
+    items: {
+      codeIndex: "Le code contenant du turc ou un autre texte non anglais ne fait plus échouer l'index d'un dépôt. S'il avait échoué, relancez-le dans les paramètres du dépôt ; un index en échec indique désormais pourquoi.",
+      setupAndScan: "L'analyse initiale montre ce qu'elle fait et depuis combien de temps, et l'étape de l'équipe attend l'arrivée de tous les agents.",
+      storeReviews: "Les rapports d'idées du PM comparent les concurrents et lisent les avis de votre app sur l'App Store et Google Play.",
+      telemetryConvention: "Les agents instrumentent vos composants selon une seule convention OpenTelemetry, et l'app indique ce qui manque à leur télémétrie.",
+      macos13: "L'app macOS nécessite désormais macOS 13 ou une version ultérieure.",
+    },
+  },
+  v0_3_21: {
+    title: "Une nouvelle voix anglaise, des chats plus stables et des exécutions d'équipe sur votre propre ordinateur",
+    items: {
+      englishVoice: "Les agents parlent anglais avec tiny-voca : choisissez une voix féminine ou masculine sous la langue dans Réglages → Voix. Le turc garde sa voix, et les fichiers de voix de l'app sont bien plus légers.",
+      chatFixes: "La mise à jour d'arrière-plan qui réveille un agent n'apparaît plus dans le chat comme un message de votre part, et un chat dont l'agent s'est arrêté en cours de route ne reste plus en attente d'une réponse.",
+      testRepos: "L'app testée ne peut plus utiliser votre connexion GitHub : aperçus, vérifications et QA s'exécutent sans elle, donc les tests ne peuvent pas laisser de nouveaux dépôts dans votre compte.",
+      safeSessions: "Une session qui ne fait que répondre à une question, comme un entretien d'audience, n'a plus l'accès à votre ordinateur dont dispose une exécution de tâche. L'app transmet aussi ses clés à son serveur local de façon plus sûre et crée une nouvelle clé d'API à chaque lancement.",
+      teamRuns: "Édition équipe : les tâches du tableau peuvent s'exécuter sur le propre ordinateur du membre et reprennent après un redémarrage de l'app. Les agents peuvent aussi réfléchir au travail passé sur l'ordinateur d'un administrateur, désactivé par défaut ; rien ne change sans l'accord d'un administrateur.",
+      simulators: "Édition équipe : les agents peuvent vérifier les apps mobiles dans les simulateurs et émulateurs lancés sur votre ordinateur. Désactivé par défaut, vous l'activez dans les réglages de l'app de bureau, et un appareil déjà utilisé n'est pas touché.",
+    },
+  },
   v0_3_20: {
     title: "TaskTrooper Telemetry dans Opérations, un designer qui dessine dans FigCraft, des marqueurs de déploiement",
     items: {

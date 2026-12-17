@@ -11,6 +11,7 @@ import {
 } from "../ipc/channels.js";
 import type {
   DesktopAccountHost,
+  DesktopAgentDevicesHost,
   DesktopAnalyticsHost,
   DesktopHost,
   DesktopRemoteAccessHost,
@@ -19,6 +20,7 @@ import type {
   DesktopUpdatesHost,
   DesktopVoiceHost,
   HostLogsRequest,
+  HostRunActivityRequest,
   HostOverrides,
   HostPreferences,
   HostRunnerSnapshot,
@@ -27,12 +29,15 @@ import type {
 } from "../ipc/host.js";
 import type {
   AccountState,
+  AgentDevicesState,
   AnalyticsState,
   ChildId,
   Diagnostics,
   LogLine,
+  RunActivityPage,
   McpServersState,
   PreflightReport,
+  ReflectionConsentState,
   RemoteAccessState,
   RemoteBinaryDetection,
   RunnerPairingBundle,
@@ -140,6 +145,9 @@ const runner: DesktopRunnerHost = {
   unpair: () => call<HostRunnerSnapshot>(CLOUD_CHANNELS.runnerUnpair),
   pairing: () => call<RunnerPairingSummary | null>(CLOUD_CHANNELS.runnerPairingInfo),
   restart: () => call<HostRunnerSnapshot>(CLOUD_CHANNELS.runnerRestart),
+  wake: () => call<void>(CLOUD_CHANNELS.runnerWake),
+  wakeListening: () => call<void>(CLOUD_CHANNELS.runnerListening),
+  runActivity: (req: HostRunActivityRequest) => call<RunActivityPage>(CLOUD_CHANNELS.runnerRunActivity, req),
 
   logs: (req?: HostLogsRequest) => call<LogLine[]>(CLOUD_CHANNELS.runnerLogs, req ?? {}),
   subscribeLogs,
@@ -181,6 +189,11 @@ const account: DesktopAccountHost = {
     set: (request: McpServerSetRequest) => call<McpServersState>(CLOUD_CHANNELS.accountMcpSet, request),
     remove: (name: string) => call<McpServersState>(CLOUD_CHANNELS.accountMcpRemove, { name }),
   },
+  reflection: {
+    get: () => call<ReflectionConsentState>(CLOUD_CHANNELS.accountReflectionGet),
+    accept: () => call<ReflectionConsentState>(CLOUD_CHANNELS.accountReflectionAccept),
+    withdraw: () => call<ReflectionConsentState>(CLOUD_CHANNELS.accountReflectionWithdraw),
+  },
 };
 
 const updates: DesktopUpdatesHost = {
@@ -188,6 +201,11 @@ const updates: DesktopUpdatesHost = {
   subscribe: (cb) => subscribe<UpdateStatus>(CLOUD_EVENTS.updateStatus, cb),
   check: () => call<UpdateStatus>(CLOUD_CHANNELS.updateCheck),
   restart: () => call<void>(CLOUD_CHANNELS.updateRestart),
+};
+
+const agentDevices: DesktopAgentDevicesHost = {
+  get: () => call<AgentDevicesState>(CLOUD_CHANNELS.agentDevicesGet),
+  set: (on: boolean) => call<AgentDevicesState>(CLOUD_CHANNELS.agentDevicesSet, { on }),
 };
 
 const analytics: DesktopAnalyticsHost = {
@@ -262,13 +280,14 @@ const mode = syncString(CLOUD_CHANNELS.accountMode) === "account" ? "account" : 
 const host: DesktopHost = {
   ...(apiBase !== undefined ? { apiBase } : {}),
   ...(apiToken !== undefined ? { apiToken } : {}),
-  bridgeVersion: 9,
+  bridgeVersion: 14,
   mode,
   info: () => call<{ app: string; version: string; platform: string }>(CLOUD_CHANNELS.hostInfo),
   account,
   runner,
   updates,
   analytics,
+  agentDevices,
   toolchain,
   remoteAccess,
   voice,
@@ -282,6 +301,7 @@ contextBridge.exposeInMainWorld(
     runner: Object.freeze(runner),
     updates: Object.freeze(updates),
     analytics: Object.freeze(analytics),
+    agentDevices: Object.freeze(agentDevices),
     toolchain: Object.freeze(toolchain),
     remoteAccess: Object.freeze(remoteAccess),
     voice: Object.freeze(voice),

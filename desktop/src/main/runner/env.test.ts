@@ -5,7 +5,7 @@ vi.mock("electron", () => ({
   app: { getAppPath: () => "/app", getPath: () => "/userData", isPackaged: false },
 }));
 
-const { childEnv, embeddingsMessage, preflightMessage, runnerConfig } = await import("./env.js");
+const { childEnv, embeddingsMessage, listeningMessage, preflightMessage, reflectionMessage, runnerConfig, wakeMessage } = await import("./env.js");
 
 const bundle: RunnerPairingBundle = {
   runner_token: "rtok-1",
@@ -84,6 +84,7 @@ describe("runnerConfig", () => {
       "appium_base_url",
       "appium_bin",
       "cursor_agent_bin",
+      "antigravity_bin",
       "opencode_bin",
     ]) {
       expect(parsed).not.toHaveProperty(key);
@@ -95,6 +96,7 @@ describe("runnerConfig", () => {
       report([
         { id: "xcode-clt", label: "Xcode command line tools", required: false, status: "ok", path: "/usr/bin/xcrun" },
         { id: "appium", label: "Appium", required: false, status: "ok", path: "/opt/homebrew/bin/appium" },
+        { id: "agy", label: "Antigravity CLI", required: false, status: "ok", path: "/usr/local/bin/agy" },
         { id: "cursor-agent", label: "Cursor CLI", required: false, status: "ok", path: "/usr/local/bin/cursor-agent" },
         { id: "opencode", label: "OpenCode CLI", required: false, status: "ok", path: "/opt/homebrew/bin/opencode" },
       ]),
@@ -104,6 +106,7 @@ describe("runnerConfig", () => {
     // The runner starts the hub on demand, so it needs the binary as well as
     // the address.
     expect(parsed.appium_bin).toBe("/opt/homebrew/bin/appium");
+    expect(parsed.antigravity_bin).toBe("/usr/local/bin/agy");
     expect(parsed.cursor_agent_bin).toBe("/usr/local/bin/cursor-agent");
     expect(parsed.opencode_bin).toBe("/opt/homebrew/bin/opencode");
   });
@@ -136,6 +139,23 @@ describe("runnerConfig", () => {
     const line = embeddingsMessage("http://127.0.0.1:6001");
     expect(line.endsWith("\n")).toBe(true);
     expect(JSON.parse(line)).toEqual({ type: "embeddings-base-url", embeddings_base_url: "http://127.0.0.1:6001" });
+  });
+
+  it("wakes the runner with one control line that carries nothing", () => {
+    const line = wakeMessage();
+    expect(line.endsWith("\n")).toBe(true);
+    expect(JSON.parse(line)).toEqual({ type: "wake" });
+  });
+
+  it("says whether reflection was accepted", () => {
+    expect(JSON.parse(reflectionMessage(true))).toEqual({ type: "reflection", accepted: true });
+    expect(reflectionMessage(false).endsWith("\n")).toBe(true);
+  });
+
+  it("reports the listening page with one control line", () => {
+    const line = listeningMessage();
+    expect(line.endsWith("\n")).toBe(true);
+    expect(JSON.parse(line)).toEqual({ type: "listening" });
   });
 
   it("sends the executor and its data directory only when this build has one", () => {

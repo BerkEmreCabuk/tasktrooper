@@ -1,9 +1,9 @@
 package indexer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -11,11 +11,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/makifbaysal/tasktrooper/server/internal/application/chunker"
 	"github.com/makifbaysal/tasktrooper/server/internal/application/graph"
 	"github.com/makifbaysal/tasktrooper/server/internal/application/mapper"
+	"github.com/makifbaysal/tasktrooper/server/internal/application/workspace"
 	"github.com/makifbaysal/tasktrooper/server/internal/domain"
 	"github.com/makifbaysal/tasktrooper/server/internal/port"
 	"github.com/rs/zerolog/log"
@@ -552,6 +554,14 @@ func (s *Service) runIndexPass(ctx context.Context, index domain.WorkspaceIndex,
 		}
 	}
 
+	// Stamped before the first vector is stored: a pass that stops half way
+	// leaves files of this model, and a later pass with another one must see it.
+	if index.EmbeddingModel == "" || prov.staleAgainst(index) {
+		if err := s.store.UpdateIndexEmbedding(ctx, index.ID, prov.model, prov.configuredDims); err != nil {
+			return domain.WorkspaceIndex{}, fmt.Errorf("record the embedding model: %w", err)
+		}
+	}
+
 	progress := func(processed, total int) {
 		_ = s.store.UpdateIndexProgress(ctx, index.ID, processed, total)
 	}
@@ -869,20 +879,30 @@ func (s *Service) stampIndexCommit(ctx context.Context, index *domain.WorkspaceI
 }
 
 func GitHeadSHA(root string) string {
-	out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := OutputIn(root, exec.Command("git", "rev-parse", "HEAD"))
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
 }
 
+// storableText is content as Postgres can keep it: one file in another
+// encoding, or with a NUL in it, must not fail the index of the whole
+// repository.
+func storableText(content []byte) []byte {
+	if utf8.Valid(content) && bytes.IndexByte(content, 0) < 0 {
+		return content
+	}
+	return bytes.ReplaceAll(bytes.ToValidUTF8(content, []byte("\uFFFD")), []byte{0}, []byte(" "))
+}
+
 func (s *Service) processFile(root, relPath string) ([]domain.WorkspaceChunk, []domain.WorkspaceSymbol, []domain.WorkspaceEdge, error) {
-	fullPath := filepath.Join(root, relPath)
-	content, err := os.ReadFile(fullPath)
+	content, err := workspace.ReadFileContained(root, relPath)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
+	content = storableText(content)
 	rawChunks, err := s.chunkers.Chunk(relPath, content)
 	if err != nil {
 		return nil, nil, nil, err

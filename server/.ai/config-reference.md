@@ -226,6 +226,7 @@ window − output cap − tool schemas, and lands at the summarize threshold.
 | Claude 3.5 Sonnet/Haiku | 200,000 | 8,192 | 8,192 |
 | Claude 3 Opus/Sonnet/Haiku | 200,000 | 4,096 | 4,096 |
 | Other `claude-*` | 200,000 | 16,384 | 32,000 |
+| `gpt-6*` | 1,050,000 | 16,384 | 128,000 |
 | `gpt-5*` | 400,000 | 16,384 | 128,000 |
 | `gpt-4.1*` | 1,047,576 | 16,384 | 32,768 |
 | `gpt-4o*` | 128,000 | 16,384 | 16,384 |
@@ -437,6 +438,14 @@ grounding, verify gate, commit/PR, column advance).
   `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN` and the proxy variables.
   `ANTHROPIC_API_KEY` is deliberately **not** forwarded: it would hand a child a
   secret it was never given and move the session onto metered billing.
+- **No GitHub login in agent work** (`childenv.Agent`, every CLI and `run_terminal`): the
+  child carries `TASKTROOPER_AGENT_RUN=1`, and a TaskTrooper server that finds it in its own
+  environment never creates a GitHub repository (`vcs/git.EnsureRepoWithRemote` keeps the
+  folder local). Board runs of every role but the release engineer also carry
+  `TT_NO_GITHUB_LOGIN=1`: `GH_TOKEN`/`GITHUB_TOKEN` are dropped and `GH_CONFIG_DIR` points
+  nowhere, so `gh` has no login. Local previews, verify stages and coverage always run that
+  way. `git` still reads private repositories. `desktop/runner/agent_env.go` is the same
+  rule for sessions started there.
 
 ## Antigravity executor (`antigravity`)
 

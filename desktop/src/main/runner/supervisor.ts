@@ -17,8 +17,9 @@ import type { McpServerConfig } from "../config/mcp-servers.js";
 import { usableProviderIds, type ProviderStore } from "../config/providers.js";
 import { accountPreflight, emptyReport, executorDataDir, firstBlocker, itemById, postgresCacheDir, runnerDataDir } from "../services/detect.js";
 import { LogStore } from "../supervisor/log-buffer.js";
+import { forgetBoardConfig } from "./board-config.js";
 import { RunnerChild } from "./child.js";
-import { childEnv, embeddingsMessage, preflightMessage, runnerConfig } from "./env.js";
+import { childEnv, devicesMessage, embeddingsMessage, listeningMessage, preflightMessage, reflectionMessage, runnerConfig, wakeMessage } from "./env.js";
 import { isAuthRejection, parseRunnerLine } from "./runner-log.js";
 import type { ToolchainRuntime } from "../toolchain/runtime-env.js";
 
@@ -51,6 +52,8 @@ export interface RunnerSupervisorOptions {
   embeddings?: () => Promise<string | null>;
   /** The member's own MCP servers, read at every spawn like the providers. */
   mcpServers?: { read(): McpServerConfig[] };
+  /** Whether the person of this pairing accepted reflection here, read at every spawn. */
+  reflection?: { accepted(pairing: RunnerPairingBundle | null): boolean };
   /** What the toolchain installed outside every PATH, read at every spawn (`runner/env.ts#childEnv`). */
   toolchainRuntime?: () => ToolchainRuntime;
 }
@@ -66,6 +69,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
   readonly #providers: ProviderStore;
   readonly #embeddings: () => Promise<string | null>;
   readonly #mcpServers: { read(): McpServerConfig[] };
+  readonly #reflection: { accepted(pairing: RunnerPairingBundle | null): boolean };
   readonly #toolchainRuntime: () => ToolchainRuntime | undefined;
   readonly #child = new RunnerChild();
   readonly #logs = new LogStore();
@@ -75,6 +79,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
   #blocker: Blocker | undefined;
   #since = Date.now();
   #tunnel: TunnelStatus = { state: "unknown", changedAt: Date.now() };
+  #devicesInUse = 0;
 
   #settings: UserSettings | null = null;
   #overrides: Overrides = {};
@@ -92,6 +97,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
     this.#providers = providers;
     this.#embeddings = options.embeddings ?? (() => Promise.resolve(null));
     this.#mcpServers = options.mcpServers ?? { read: () => [] };
+    this.#reflection = options.reflection ?? { accepted: () => false };
     this.#toolchainRuntime = options.toolchainRuntime ?? (() => undefined);
     this.#child.on("log", (stream, text) => this.#onChildLog(stream, text));
     this.#child.on("state", () => this.#emitState());
@@ -108,6 +114,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
       since: this.#since,
       children: [this.#child.status()],
       tunnel: this.#tunnel,
+      devicesInUse: this.#devicesInUse,
     };
   }
 
@@ -159,6 +166,26 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
     this.#child.send(embeddingsMessage(url));
   }
 
+  /** The person's decision about this computer's simulators and emulators. A runner not running reads it at its next spawn. */
+  allowDevices(on: boolean): void {
+    this.#child.send(devicesMessage(on));
+  }
+
+  /** Calls wait in the cloud for this computer: the runner claims them now. */
+  wake(): void {
+    this.#child.send(wakeMessage());
+  }
+
+  /** The page would hear a wake signal: the runner's hellos can be rare. */
+  wakeListening(): void {
+    this.#child.send(listeningMessage());
+  }
+
+  /** Tell a running runner what the person decided about reflection. */
+  sendReflection(): void {
+    this.#child.send(reflectionMessage(this.#reflection.accepted(this.#pairing.read())));
+  }
+
   /** The account preflight, told which providers hold a key — by id, never the key. */
   #sweep(): Promise<PreflightReport> {
     return accountPreflight({ overrides: this.#overrides, providerIds: usableProviderIds(this.#providers.read()) });
@@ -190,8 +217,18 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
         return await this.#stop("stopped");
       } finally {
         this.#pairing.forget();
+        await this.#forgetConfig();
       }
     });
+  }
+
+  /** What this computer keeps of the company's configuration, deleted. */
+  async #forgetConfig(): Promise<void> {
+    try {
+      await forgetBoardConfig(executorDataDir());
+    } catch (err) {
+      this.#note(`The company's kept configuration could not be deleted: ${describe(err)}`);
+    }
   }
 
   // --- lifecycle -----------------------------------------------------------
@@ -275,6 +312,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
     // preflight.report only from this control line, so without it a fresh
     // connect said "not reported yet" until something re-detected.
     this.#child.send(preflightMessage(this.#preflight));
+    this.sendReflection();
 
     const attached = await this.#waitForTunnel(abort.signal, () => this.#child.running);
     if (!attached.ok) {
@@ -282,7 +320,9 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
         await this.#stop("stopped");
         return this.snapshot();
       }
+      const rejected = this.#tunnel.state === "auth-failed";
       await this.#stop("failed");
+      if (rejected) await this.#forgetConfig();
       return this.#fail(attached.message);
     }
 
@@ -303,6 +343,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
     }
 
     if (this.#child.state !== "idle") await this.#child.stop();
+    this.#devicesInUse = 0;
 
     this.#tunnel = { state: "detached", changedAt: Date.now(), detail: "stopped" };
     if (final !== "failed") {
@@ -364,6 +405,10 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
 
   #onChildLog(stream: "stdout" | "stderr", text: string): void {
     const parsed = parseRunnerLine(text);
+    if (parsed.devicesInUse !== undefined && parsed.devicesInUse !== this.#devicesInUse) {
+      this.#devicesInUse = parsed.devicesInUse;
+      this.#emitState();
+    }
     if (parsed.tunnel) this.#setTunnel(parsed.tunnel);
     if (isAuthRejection(text)) {
       this.#setTunnel({
@@ -376,6 +421,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
   }
 
   #onChildCrashed(): void {
+    this.#devicesInUse = 0;
     if (!this.running) return;
 
     if (this.#tunnel.state !== "auth-failed") {
@@ -383,6 +429,9 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
     }
 
     if (this.#tunnel.state === "auth-failed") {
+      // Removed from the company, or this device was revoked. The executor
+      // ended with the runner that says so.
+      void this.#forgetConfig();
       this.#note("The tunnel was rejected; not retrying. Pair this computer again.");
       this.#setState("degraded");
       return;
@@ -418,6 +467,7 @@ export class RunnerSupervisor extends EventEmitter<RunnerSupervisorEvents> {
       return;
     }
     this.#child.send(preflightMessage(this.#preflight));
+    this.sendReflection();
 
     const abort = new AbortController();
     const attached = await this.#waitForTunnel(abort.signal, () => this.#child.running);

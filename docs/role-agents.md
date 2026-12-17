@@ -124,7 +124,7 @@ as seeded today:
 | `mobile-developer` | 30 | 16 |
 | `qa-agent` | 24 (4 shipped disabled) | 18 (2 shipped disabled) |
 | `ui-designer` | 9 | 10 |
-| `devops-engineer` | 23 | 12 |
+| `devops-engineer` | 24 | 13 |
 
 The developer roles share a common set of general skills (board comment style,
 performance awareness, TDD workflow, incremental commits, root-cause

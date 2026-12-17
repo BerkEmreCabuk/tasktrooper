@@ -254,7 +254,7 @@ func runCoverage(ctx context.Context, dir string, stage *coverageStage, timeout 
 	argv := hostshell.ResolveArgv(stage.command)
 	cmd := exec.CommandContext(cmdCtx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = childenv.For(os.Environ(), append(append([]string{}, overlay.Env...), dotnetQuietEnv...))
+	cmd.Env = childenv.AgentWithoutGitHub(childenv.For(os.Environ(), append(append([]string{}, overlay.Env...), dotnetQuietEnv...)))
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ type Service struct {
 	store          port.SessionStore
 	activityStore  port.ActivityStore
 	cancelPoll     time.Duration
+	heartbeatEvery time.Duration
 	agentLoop      *agent.Loop
 	orchestrator   *orchestrator.Service
 	settings       *appSettings.Service
@@ -229,6 +231,8 @@ func (s *Service) Create(ctx context.Context, req domain.CreateSessionRequest) (
 	return sess, nil
 }
 
+// Get answers what a client may see; the model's history is built from the
+// store (buildMessageHistory), which keeps the hidden messages.
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (domain.Session, []domain.SessionMessage, error) {
 	sess, err := s.store.Get(ctx, id)
 	if err != nil {
@@ -238,6 +242,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (domain.Session, []doma
 	if err != nil {
 		return domain.Session{}, nil, err
 	}
+	msgs = slices.DeleteFunc(msgs, func(m domain.SessionMessage) bool { return m.Hidden })
 	s.enrichMessageAttachments(ctx, msgs)
 	return sess, msgs, nil
 }
@@ -720,6 +725,10 @@ func (s *Service) SendMessageStream(ctx context.Context, sessionID uuid.UUID, re
 func (s *Service) ListRuns(ctx context.Context, sessionID uuid.UUID, limit int) ([]domain.SessionRun, error) {
 	if s.activityStore == nil {
 		return nil, fmt.Errorf("activity tracking not enabled")
+	}
+	runs, err := s.activityStore.ListRunsBySession(ctx, sessionID, limit)
+	if err != nil || !s.settleStaleRuns(ctx, sessionID, runs) {
+		return runs, err
 	}
 	return s.activityStore.ListRunsBySession(ctx, sessionID, limit)
 }

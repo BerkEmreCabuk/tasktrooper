@@ -291,6 +291,7 @@ export function validateSettingsPatch(raw: unknown): Partial<UserSettings> {
   }
   if (o.accountOrigin !== undefined) out.accountOrigin = asOriginShaped(o.accountOrigin, "settings.accountOrigin");
   if (o.analytics !== undefined) out.analytics = asBoolean(o.analytics, "settings.analytics");
+  if (o.agentDevices !== undefined) out.agentDevices = asBoolean(o.agentDevices, "settings.agentDevices");
   return out;
 }
 
@@ -323,6 +324,22 @@ export function validateSignIn(raw: unknown): AccountSignInRequest {
   if (raw === undefined || raw === null) return {};
   const o = asRecord(raw, "signIn");
   return o.origin === undefined ? {} : { origin: asOriginShaped(o.origin, "signIn.origin") };
+}
+
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `runner.runActivity`. The id names a file main builds the path of, so it is a UUID and nothing else. */
+export function validateRunActivity(raw: unknown): { runId: string; afterSeq: number } {
+  const o = asRecord(raw, "runActivity");
+  const runId = asString(o.runId, "runActivity.runId", { max: 36 });
+  if (!RUN_ID.test(runId)) fail("runActivity.runId: expected a run id");
+  const afterSeq = o.afterSeq === undefined ? 0 : asInt(o.afterSeq, "runActivity.afterSeq", 0, Number.MAX_SAFE_INTEGER);
+  return { runId: runId.toLowerCase(), afterSeq };
+}
+
+export function validateAgentDevicesSet(raw: unknown): { on: boolean } {
+  const o = asRecord(raw, "agentDevices");
+  return { on: asBoolean(o.on, "agentDevices.on") };
 }
 
 export function validateAnalyticsSet(raw: unknown): { on: boolean } {

@@ -34,6 +34,17 @@ func (s *runnerServer) preflightReport() (json.RawMessage, *rpcError) {
 	if tools := s.state.executorSupervisor().localToolNames(); len(tools) > 0 {
 		fields["local_tools"] = tools
 	}
+	// Whether the cloud may offer this computer a board run (executor_board.go).
+	if s.state.executorSupervisor().runsBoards() {
+		fields["board_runs"] = true
+	}
+	// Whether the cloud may hand this computer audience research
+	// (executor_audience.go).
+	if s.state.executorSupervisor().runsAudience() {
+		fields["audience_jobs"] = true
+	}
+	// Whether the cloud may hand this computer a reflection (reflect.go).
+	fields["reflection"], fields["reflection_accepted"] = true, s.state.reflection.isAccepted()
 	return withRunnerFields(report, fields), nil
 }
 

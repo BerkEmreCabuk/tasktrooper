@@ -303,6 +303,32 @@ export interface ChooseDirectoryRequest {
 }
 
 /**
+ * One step of a board run this computer carries out: the server's session
+ * step and its place in the run's file on this computer.
+ */
+export interface DesktopRunActivityStep {
+  seq: number;
+  id: string;
+  run_id: string;
+  step_type: string;
+  payload: Record<string, unknown> | null;
+  created_at: string;
+}
+
+/**
+ * What this computer holds of one run's steps after `afterSeq`. `known` is
+ * false for a run this computer does not carry out; `last` is what to ask
+ * after next; `live` is false once the run's session has ended here and
+ * everything it wrote has been handed over.
+ */
+export interface DesktopRunActivityPage {
+  steps: DesktopRunActivityStep[];
+  last: number;
+  live: boolean;
+  known: boolean;
+}
+
+/**
  * The local half. Everything a browser tab cannot do, and nothing else: no
  * generic "run this", no path this page may name, no secret returned.
  */
@@ -326,6 +352,16 @@ export interface DesktopRunnerHost {
   pairing(): Promise<RunnerPairingSummary | null>;
   /** Restart the runner — account mode's `restartChild`, one child, no id. */
   restart(): Promise<DesktopRunnerSnapshot>;
+  /** Bridge 10: the cloud signalled that calls wait; the runner claims them now. */
+  wake?(): Promise<void>;
+  /** Absent before bridge 11. */
+  wakeListening?(): Promise<void>;
+  /**
+   * Bridge 14, account mode only: the steps of a board run this computer
+   * carries out, read from its own disk, at most 500 a call. Takes the run's
+   * id, never a path; nothing it answers is sent anywhere.
+   */
+  runActivity?(req: { runId: string; afterSeq?: number }): Promise<DesktopRunActivityPage>;
 
   logs(req?: { child?: DesktopChildId | "supervisor"; afterSeq?: number; limit?: number }): Promise<DesktopLogLine[]>;
   subscribeLogs(cb: (lines: DesktopLogLine[]) => void): () => void;
@@ -468,6 +504,19 @@ export interface DesktopAccountMcpHost {
   remove(name: string): Promise<DesktopMcpServersState>;
 }
 
+/** Bridge 12: the person's own yes to their company's reflection on this computer. */
+export interface DesktopReflectionConsent {
+  paired: boolean;
+  accepted: boolean;
+}
+
+export interface DesktopAccountReflectionHost {
+  get(): Promise<DesktopReflectionConsent>;
+  /** Rejects with "declined" when the person says no in the shell's dialog. */
+  accept(): Promise<DesktopReflectionConsent>;
+  withdraw(): Promise<DesktopReflectionConsent>;
+}
+
 /**
  * What `account.state()` answers, as far as this page reads it — the shell's
  * own answer is a superset. `temporaryLocal`: signed in, but running locally
@@ -497,6 +546,21 @@ export interface DesktopAnalyticsHost {
   track?(event: { name: string; params?: Record<string, string | number> }): Promise<void>;
   /** Bridge 7: the member's one-way hashed id, or null on sign-out. */
   identify?(userId: string | null): Promise<void>;
+}
+
+/**
+ * Whether agents may use this computer's simulators and emulators (bridge 13,
+ * account mode). `set(true)` is asked of the person in a native dialog and
+ * rejects with "declined" when they say no.
+ */
+export interface DesktopAgentDevicesState {
+  allowed: boolean;
+  inUse: number;
+}
+
+export interface DesktopAgentDevicesHost {
+  get(): Promise<DesktopAgentDevicesState>;
+  set(on: boolean): Promise<DesktopAgentDevicesState>;
 }
 
 /**
@@ -821,11 +885,15 @@ export interface TaskTrooperDesktopHost {
     openKeys?(prefill?: DesktopKeysPrefill | DesktopMcpKeysPrefill): Promise<void>;
     /** Bridge 6. Absent in a browser and in older shells. */
     mcp?: DesktopAccountMcpHost;
+    /** Bridge 12. Absent in a browser and in older shells. */
+    reflection?: DesktopAccountReflectionHost;
   };
   /** Absent in a browser, and in a shell older than the Settings update card. */
   updates?: DesktopUpdatesHost;
   /** Bridge 4. Absent in a browser and in older shells. */
   analytics?: DesktopAnalyticsHost;
+  /** Bridge 13. Absent in a browser and in older shells; refused in local mode. */
+  agentDevices?: DesktopAgentDevicesHost;
   /** Bridge 5. Absent in a browser and in older shells. */
   toolchain?: DesktopToolchainHost;
   /** Bridge 8. Absent in a browser, in older shells and in account mode. */
@@ -853,6 +921,11 @@ export interface TaskTrooperDesktopHost {
    * 7: `analytics.track(event)` / `analytics.identify(userId)`.
    * 8: `remoteAccess` — the tunnel for the phone app (local mode only).
    * 9: `voice` — talking to an agent: speech to text and text to speech.
+   * 10: `runner.wake()` — the page relays the cloud's wake signal.
+   * 11: `runner.wakeListening()` — the page reports it is listening for that signal.
+   * 12: `account.reflection` — the person's yes to reflection on this computer.
+   * 13: `agentDevices` — agents and this computer's simulators and emulators (account mode only).
+   * 14: `runner.runActivity()` — the live steps of a board run this computer carries out (account mode only).
    */
   bridgeVersion?: number;
   /**
@@ -888,6 +961,17 @@ export function desktopUpdates(): DesktopUpdatesHost | null {
 
 export function desktopAnalytics(): DesktopAnalyticsHost | null {
   return window.__tasktrooperDesktop?.analytics ?? null;
+}
+
+export function desktopAgentDevices(): DesktopAgentDevicesHost | null {
+  return window.__tasktrooperDesktop?.mode === "account" ? (window.__tasktrooperDesktop.agentDevices ?? null) : null;
+}
+
+/** Reads a run's steps from this computer; null in a browser, an older shell and local mode. */
+export function desktopRunActivity(): NonNullable<DesktopRunnerHost["runActivity"]> | null {
+  const host = window.__tasktrooperDesktop;
+  const read = host?.mode === "account" ? host.runner?.runActivity : undefined;
+  return read ? (req) => read(req) : null;
 }
 
 export function desktopAccount(): NonNullable<TaskTrooperDesktopHost["account"]> | null {

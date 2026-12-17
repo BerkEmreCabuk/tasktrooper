@@ -1,3 +1,4 @@
+| `mobile.drive` (local channel only) | `method`, a listed `path` under `/session` or `/sessions`, optional `body` | whatever the hub answers; `not_ready` until the person allowed it (`allow_devices`, control line `devices`), but for ending a session |
 ## runner
 
 The program the desktop app runs on a member's computer in **account mode**
@@ -11,8 +12,7 @@ backend is `../../server`, supervised by `../src/main/supervisor/`.
   computer, for its owner's own work, and there is no shared runner pool.
   `CLAUDE_CODE_OAUTH_TOKEN` and `~/.claude` never go to any server. The Claude
   Code binary runs unmodified. By default OpenCode never runs with an
-  Anthropic or Google provider (`policy.go`), and there is no Antigravity
-  flavor.
+  Anthropic or Google provider (`policy.go`).
 - **Rules a service may change live behind configuration, never in code
   paths that disappear.** `policy` in the stdin document (`policy.go`) replaces
   the OpenCode provider refusals or turns off the scrubbing of this process's
@@ -25,9 +25,10 @@ backend is `../../server`, supervised by `../src/main/supervisor/`.
   file or a log line, and are scrubbed out of everything forwarded back. So are
   the env and header values of the member's own MCP servers (`mcp_servers`).
 
-A single-binary daemon. It dials out to the control plane over WebSocket,
-holds that connection open as a reverse tunnel, and serves HTTP over the yamux
-streams the control plane opens on it. The cloud coordinates; this computer
+A single-binary daemon. It collects calls from the control plane's mailbox
+for this computer over plain HTTPS (`mailbox.go`) and answers each with its own
+HTTP handler; nothing is held open between calls, so the cloud can scale to
+zero while this computer sits idle. "The tunnel" below means that mailbox. The cloud coordinates; this computer
 executes: Claude Code / OpenCode / Cursor sessions, checkouts, the local
 executor (an agent run with the member's own keys), the devices attached to
 this machine, and what this machine can do.
@@ -47,7 +48,9 @@ published or run on its own.
 ## Layout
 
 ```
-main.go          config, the control channel, logging, the tunnel and its reconnect loop
+main.go          config, the control channel, logging, the reconnect loop
+mailbox.go       the mailbox: hello, claim, and each call served into a
+                 writer that posts its head, body chunks and end
 policy.go        the rules a paired service may change: OpenCode's refused
                  providers, the environment-credential scrubbing
 executor.go      the local executor: start, readiness, restart with backoff,
@@ -57,6 +60,12 @@ executor_checkout.go  the post-run half forwarded to it the same way: verify
                  scan, the project model's scan of a checkout (streamed)
 executor_index.go  the code index of this computer's checkouts, forwarded as
                  documents: index.start, index.status, index.search, index.cancel
+executor_audience.go  audience research on this computer: audience.offer, audience.stop
+                 and audience.page forwarded, checked as a board run's
+executor_board.go  board runs on this computer: board.offer and board.stop
+                 forwarded, the offer's origin check, the run tokens held to scrub
+local_channel.go  the executor calling this runner's methods: the poll, the
+                 in-process serving, the streamed answer
 rpc.go           the HTTP surface: routing, the streamed response, the status
                  mapping, the session's registry for mobile.release's cancel
 runs.go          durable runs: the process-wide registry claude.run,
@@ -67,6 +76,7 @@ session.go       claude.run — spawn, stream, kill the process group
 opencode_run.go  opencode.run — the same shape as session.go, minus the MCP
                  file (an env var instead) and the provider refusal that keeps
                  OpenCode off a Claude or Gemini subscription
+antigravity_run.go  antigravity.run — cursor.run with agy's argv and MCP file
 cursor_run.go    cursor.run — the same shape again, with the two places
                  cursor-agent's own CLI forces a departure from it: the prompt
                  is argv (cursor-agent has no stdin mode), and the MCP server
@@ -82,6 +92,11 @@ mcp_surface.go   a CLI run's local tool surface: the executor's mcp.open before
                  after, and the fallback to the cloud's URL
 workspace.go     workspace.prepare and workspace.ensure — clone or fetch, and
                  the git argv gates
+folder_lock.go   one checkout's git work at a time: prepare and commit_push,
+                 keyed by the folder itself; held for the git alone, never for a
+                 session, a verification or a build
+clone.go         a clone is made beside its place and moved there whole; what a
+                 failed or killed one left, and the move Windows refuses for a while
 toolchain.go     toolchain.detect — the pin files, and what they translate into
 embeddings.go    embeddings.create — the local embedding engine's proxy, model
                  pinned, not_ready when this Mac has none configured
@@ -92,12 +107,16 @@ appium_hub.go    the Appium hub this runner starts on demand (appium_bin) and
 appium_hub_unix.go  that record's primitives: ps's start time and command
                  line, and stopping a hub that is not this process's child
                  (appium_hub_windows.go: none — the job object ends the hub)
+mobile_drive.go  mobile.drive — one Appium call of a board run this computer
+                 carries out; local channel only, own simulators/emulators only,
+                 the person's leave, path and field lists, "devices in use by
+                 agents" for the desktop app (runner-log.ts)
 mobile_release.go  mobile.release — a store build, streamed; the signing
                  material's own on-disk lifecycle and its redactor, which
                  redact.go generalises for the other three streamed methods
-models.go        models.list — this Mac's live model catalog for cursor-agent
-                 and opencode (claude_code's is a curated cloud-side constant;
-                 antigravity is not a flavor here)
+models.go        models.list — this Mac's live model catalog for cursor-agent,
+                 opencode and agy (claude_code's is a curated cloud-side
+                 constant)
 spawn.go         the one place a short-lived helper is run and its group reaped
 proc.go          the process group as one killable thing; proc_unix.go is
                  Setpgid and kill(-pgid), proc_windows.go a job object with
@@ -111,8 +130,8 @@ main_test.go     config, the control channel, logging, backoff arithmetic, and
                  that every key the supervisor sends is a field this binary
                  declares (read out of ../src/main/runner/env.ts)
 tunnel_test.go   the session and the reconnect loop, driven against an
-                 in-process control plane (real HTTP, real WebSocket, real
-                 yamux client — the transport is never mocked)
+                 in-process mailbox (real HTTP, the control plane's call
+                 lifecycle — the transport is never mocked)
 session_test.go  streaming, POST /cancel, and a closed stream that leaves the
                  run going until shutdown, against real processes that ignore
                  SIGTERM
@@ -169,25 +188,46 @@ executor_checkout_test.go  the post-run methods, scan and the index methods
                  stream scrubbed (and seq'd, a durable run), a verification
                  and a scan cancelled by their id, the push token scrubbed
                  from the answer
+executor_audience_test.go  offer, stop and page, the refusals, the token scrubbed
+executor_board_test.go  offer and stop, the origin refusals, the token scrubbed
+                 from answers, frames and logs, the board_runs capability
+local_channel_test.go  the local channel against an executor the test serves:
+                 streaming, attach, cancel while saturated, restart, 404,
+                 backoff, shutdown
 runner_policy_test.go  the policy: strict when absent, replaceable, refused when
                  malformed
 ```
 
 ## The wire format
 
-**HTTP/1.1 over the tunnel.** The control plane is the yamux CLIENT — it opens
-the streams — and it reaches this Mac with `httputil.ReverseProxy` over an
-`http.Transport`, so what lands on a stream is genuine HTTP framing. This
-program is therefore an `http.Server` whose listener is the yamux session.
+**HTTP, carried by a mailbox.** The control plane parks each call for this
+computer (method, path, query, headers, body) and signals the computer; the
+desktop app passes the signal on as a `wake` control line. The runner then:
 
-That is what the tunnel was built for: it carried HTTP to agent-server before
-this rework, and keeping HTTP keeps status codes, headers and incremental
-streaming — all three of which the callers need.
+1. `POST <runner_url>hello` — at start, after every reconnect and at the
+   interval the answer names; it is what keeps this computer counted as
+   attached. `hello_interval_seconds` normally, `idle_hello_interval_seconds`
+   while the app reports it is listening for the wake signal (`helloClock`).
+2. `POST <runner_url>calls/claim` — at start, on every `wake` and every hello.
+   There is no poll: an idle computer costs the cloud nothing.
+3. Each claimed call is served by this program's own `http.Handler`, into a
+   writer that posts `calls/{id}/head` (`{status, header}`) once the handler
+   commits, then `calls/{id}/body?seq=n` chunks (on Flush, or every 250 ms; an
+   empty one after a quiet minute), then `calls/{id}/end` (`{error?}`). A
+   chunk is retried; the control plane drops a `seq` it already has.
+4. A `410` on any of them is the control plane giving up on that call: the
+   request's context is cancelled, exactly as a closed connection used to.
+
+Every post carries `Authorization: Bearer <runner_token>` and
+`X-Runner-Tenant`; the token names the member. A 401/403 is fatal, as a
+rejected dial was. Status codes, headers and incremental streaming all
+survive, which is what the callers need.
 
 ```
 POST /claude.run          → 200 application/x-ndjson, streamed
 POST /opencode.run        → 200 application/x-ndjson, streamed
 POST /cursor.run          → 200 application/x-ndjson, streamed
+POST /antigravity.run     → 200 application/x-ndjson, streamed
 POST /workspace.prepare   → 200 application/json
 POST /workspace.ensure    → 200 application/json
 POST /toolchain.detect    → 200 application/json
@@ -211,6 +251,11 @@ POST /index.start         → the local executor's status and body
 POST /index.status        → the local executor's status and body
 POST /index.search        → the local executor's status and body
 POST /index.cancel        → the local executor's status and body
+POST /board.offer         → the local executor's status and body
+POST /board.stop          → the local executor's status and body
+POST /audience.offer      → the local executor's status and body
+POST /audience.stop       → the local executor's status and body
+POST /audience.page       → the local executor's status and body
 POST /run.attach          → 200 application/x-ndjson, streamed (404 unknown_run)
 POST /run.status          → 200 application/json
 POST /cancel              → 200 application/json
@@ -221,6 +266,7 @@ POST /cancel              → 200 application/json
 | `POST /claude.run` | `workspace` (relative), `prompt`, optional `id`, `model`, `permission_mode`, `max_turns`, `session_id`, `resume`, `timeout_ms`, `mcp`, `tools`, `effort`, `env` | NDJSON: one `started`, then `output` events, then exactly one `done` carrying `{workspace, exit_code, signal?, duration_ms}`; 409 `not_ready` when `claude_bin` was not sent |
 | `POST /opencode.run` | `workspace` (relative), `prompt`, `model` (REQUIRED, `provider/model`), optional `id`, `resume`, `timeout_ms`, `mcp`, `env` | NDJSON, same shape as claude.run's; by default (`policy`) `model`'s provider may not be `anthropic` or `google` (case-insensitive) — refused before the 200 |
 | `POST /cursor.run` | `workspace` (relative), `prompt`, optional `id`, `model`, `resume`, `timeout_ms`, `mcp`, `env` | NDJSON, same shape again; 409 `not_ready` when `cursor_agent_bin` was not sent |
+| `POST /antigravity.run` | as `cursor.run`; `resume` is `--conversation <id>`, and the MCP server goes into `<workspace>/.agents/mcp_config.json` (`antigravity_run.go`) | NDJSON, same shape again; 409 `not_ready` when `antigravity_bin` was not sent |
 | `POST /workspace.prepare` | `repo_url`, `dir` (relative, REQUIRED), optional `branch`, `depth` | `{path, rel, branch, head, cloned}` |
 | `POST /workspace.ensure` | `dir` (relative, REQUIRED — one or more path segments under `agents/`) | `{path, rel}` |
 | `POST /toolchain.detect` | `workspace` (relative, REQUIRED) | `{v, workspace, path, pins[], env{}, read[]}` |
@@ -230,7 +276,7 @@ POST /cancel              → 200 application/json
 | `POST /mobile.shutdown` | `kind`, `id` | `{v, kind, id, was_running}` |
 | `ANY /mobile.appium/…` | whatever an Appium client sends | whatever the hub answers, verbatim |
 | `POST /mobile.release` | `workspace`, `platform`, `channel`, `script`, `script_sha256` (REQUIRED), optional `secrets`, `build_number`, `rollout`, `skip_upload`, `timeout_ms` | NDJSON, same shape as claude.run's; the signing material in `secrets` is redacted out of every line of it — see mobile_release.go |
-| `POST /models.list` | `flavor` (`cursor` or `opencode` — not `antigravity`, which this runner does not drive; `claude_code`'s list is a cloud-side constant and never reaches this Mac) | `{v, flavor, output}` — the CLI's own raw stdout, unparsed |
+| `POST /models.list` | `flavor` (`cursor`, `opencode` or `antigravity`; `claude_code`'s list is a cloud-side constant and never reaches this Mac) | `{v, flavor, output}` — the CLI's own raw stdout, unparsed |
 | `GET /preflight.report` | — | the desktop app's environment report, verbatim |
 | `POST /agent.run` | the executor contract's body (`server/.ai/executor.md`): optional `id` (the call id, as claude.run's), `run_id` (REQUIRED), `kind`, `agent`, `prompt` or `messages`, `workspace` (relative, must exist), `mcp`, `timeout_ms` | the executor's NDJSON unchanged, in claude.run's envelope (`{"v":1,"id":…,"event":"started"}`, `"event":"event"` with a `payload`, one `"event":"done"`), scrubbed of the keys this runner holds; 409 `not_ready` with no executor |
 | `POST /llm.complete` | `{provider_id, model, system, messages, max_tokens}` | the executor's status and body, verbatim but scrubbed |
@@ -240,6 +286,12 @@ POST /cancel              → 200 application/json
 | `POST /commit_push` | `workspace` (relative), `message`, `branch`, optional `github_token` | the executor's status and body, verbatim, scrubbed of the keys and of `github_token` |
 | `POST /index.start` | `workspace` (relative), `repo_key`, optional `branch` — `server/.ai/executor.md` | the executor's status and body, verbatim but scrubbed: `{v, id, started}` once the pass has started; 409 `not_ready` with no executor |
 | `POST /index.status`, `/index.search`, `/index.cancel` | `repo_key`, optional `branch`; `query` and `k` for a search | the executor's status and body, verbatim but scrubbed |
+| `POST /board.offer` | `run_id`, `tenant_id` (uuids), `base_url` (this runner's own control plane), `token`, `member_uid` (optional) | the executor's status and body, verbatim but scrubbed; 409 `not_ready` with no executor, 404 `unsupported_method` with one that has no board runs |
+| `POST /reflect.start` | `run_id`, `tenant_id` (uuids), `token`, `engine` (`claude_code`), optional `model`, `prompt`, `timeout_ms` | `200 {v, accepted}` at once (the transport takes any other 2xx for a failure), one at a time (409 `not_ready`) and once per `run_id`: the same run asked for again is answered, not run. 409 `consent_required` until the person accepted on this computer (control line `{"type":"reflection","accepted":bool}`; a withdrawal stops a run). A prompt with an at sign, a leading `/`, `!` or `#`, or a NUL is refused: the CLI expands them whatever tools it has, and the cloud writes an at sign as a JSON escape. The session (`reflect_session.go`) is `session_limited.go`'s no-tool one (`noToolArgs`, `noToolEnv`) with no transcript, in a fresh 0700 temporary directory with no `CLAUDE.md` above it. The report is kept 0600 (`reflection-report.json` beside the runs directory, bound to tenant and member) before it is sent to `POST /internal/runner/reflection`, and sent again at the next hello for 90 minutes; refused on the local channel. `reflect_claude_test.go` runs the installed CLI against an API of its own. The last 20 run ids are kept (`reflection-runs.json`, 0600), so a run is not taken again after a restart either, and one that cannot be recorded is refused. `preflight.report` says `"reflection":true` and `"reflection_accepted"` (`reflect.go`); the cloud half is the hosted service's, and the local edition has none |
+| `POST /board.stop` | `run_id`, `tenant_id` (uuids) | as `board.offer` |
+| `POST /audience.offer` | `job_id`, `tenant_id` (uuids), `base_url` (this runner's own control plane), `token`, `member_uid` | as `board.offer`; `preflight.report` carries `"audience_jobs":true` once an executor has said it serves these |
+| `POST /audience.stop` | `job_id`, `tenant_id` (uuids) | as `board.offer` |
+| `POST /audience.page` | `url` (http or https) | as `board.offer`; `{"text"}` of a page of the public internet, `upstream` for any other address or one that cannot be read |
 | `POST /cancel` | `{"id": "…"}` | `{"v":1,"id":"…","cancelled":true|false}` |
 
 `POST /cancel` names a streamed call: `claude.run`, `opencode.run`,
@@ -306,7 +358,7 @@ end. One JSON object per line, **flushed as each is written**:
 
 `claude.run`, `opencode.run`, `cursor.run`, `agent.run`, `verify` and `scan`
 **outlive the stream that started them and the tunnel session that carried
-it.** The cloud's load balancer cuts a WebSocket at an hour and tasks run
+it.** A forward on a Cloud Run request is cut at an hour and tasks run
 longer than that; a reconnect used to kill every run in flight. A new long
 method joins by going through `queueDurable`/`serveDurable`.
 
@@ -556,6 +608,11 @@ on somebody's Mac was silently losing things a run in the cloud had.
   be true while this was one. Values are appended last, so os/exec's
   last-occurrence-wins makes the caller's value beat an inherited one
   deterministically.
+- **A run whose `tools` name no native tool is closed off** (session_limited.go):
+  no setting source, no slash command, path rules that deny every file, an empty
+  directory of its own and a scrubbed environment. In any run that is not
+  `bypassPermissions` an @ in the prompt is made inert, because the CLI attaches
+  the files a prompt names without asking for permission.
 - **`--setting-sources project,local` is passed on EVERY run and is not a
   parameter.** With the flag left off, the CLI's default also loads the user's
   own `~/.claude`, so a `SessionStart` hook or a plugin somebody installed for
@@ -1096,6 +1153,53 @@ their own computer through these four.
   `unsupported_method` (404) and the cloud tells the member to update the
   desktop app; a runner with no executor answers `not_ready`.
 
+### `board.*` — board runs on this computer
+
+The cloud offers a run to this computer; the executor's board engine runs it
+and calls this runner's own methods over the local channel below.
+
+- **`base_url`'s origin must be this runner's own control plane's** (scheme,
+  host, port; no credentials, query or fragment). Anything else is
+  `bad_request`: a run reports where this runner is paired and nowhere else.
+- **`token` is a secret.** No refusal quotes it and nothing logs it. It is kept
+  in memory (the newest 64), only to be scrubbed from whatever the executor
+  answers, from CLI runs' frames and from the executor's own log lines.
+- **What was validated is what is sent**, re-encoded: fields outside the
+  contract do not pass, and a field spelled twice cannot mean two things.
+- **Any 404 from the executor is `unsupported_method`**: an older one. With none,
+  `not_ready`, exactly as `index.*`.
+- **`preflight.report` carries `"board_runs":true`** once an executor has said so
+  in its health answer; absent otherwise.
+
+### The local channel — the executor calling this runner
+
+This program binds nothing, so it dials (`local_channel.go`). While an executor
+is up the runner keeps one `POST /exec/local.next {"max_wait_ms":25000}` open
+with the executor's bearer: 204 is nothing, 200 is one
+`{"call_id","method","params"}`. Absent or null `params` is a GET, anything else
+a POST with it as the body. The call is served in-process by `handler()` at
+`/<method>`, so redaction, session slots, durable runs, `run.attach` and
+`cancel` are the tunnel's own.
+
+- **The answer is one chunked `POST /exec/local.reply/{call_id}`** with
+  `X-Runner-Status` and `Content-Type`, opened when the handler commits its
+  status (an `Expect: 100-continue` puts the head out before the first byte)
+  and flushed on every write. A reply the executor refuses, drops or answers
+  early is a caller that went away: the request's context ends, a durable run
+  goes on. An answer cut off without its last chunk was not finished.
+- **The poll never waits for a call.** At most 128 are in flight; one more is
+  answered `not_ready`, and `cancel` takes no place among them, so it always
+  gets through.
+- **Refused here:** a `method` that is not one plain name (so no
+  `mobile.appium/…`) and `board.*`, which is the cloud's. A repeated `call_id`
+  still being served is dropped; a call with no usable one cannot be answered.
+- **Errors back off** 500 ms → 15 s. A 404 is an executor from before this: no
+  more polls until it restarts.
+- **It is the process's, not a tunnel session's.** A reconnect, a daily hello or
+  a cloud that is asleep stops no local call and no run it started. An executor
+  that exits ends its calls but not the durable runs; shutdown ends both, and
+  `main` waits for them inside `drainBudget`.
+
 ### Cancellation
 
 Every trigger must kill the process **group** — see the hard rules.
@@ -1182,9 +1286,8 @@ configured — an ordinary case, not a misconfiguration.
   to exist — the database listener, which replaced Google's cloud-sql-proxy —
   went with the database.
 
-  It **does** run an `http.Server`, and that is not a hole: its listener is the
-  yamux session, which yields streams the control plane opened on a connection
-  this process dialled outward. What would be a hole is `net.Listen`, and that
+  It serves HTTP without a server: every call is one it collected by posting
+  outward, handed to its handler in memory. What would be a hole is `net.Listen`, and that
   is what `rules_test.go` forbids — the server type is fine, binding is not.
 - **No port for anything else.** Not for health checks, not for metrics, not
   for debugging. The supervisor learns this program's state from its log lines,
@@ -1303,6 +1406,12 @@ configured — an ordinary case, not a misconfiguration.
   the set of dangerous names is closed, and every runtime a session shells out
   to ships another one.
 
+  **The session does not get the person's GitHub login.** `agentEnv`
+  (`agent_env.go`) marks every CLI session with `TASKTROOPER_AGENT_RUN=1`, and
+  when the run's env carries `TT_NO_GITHUB_LOGIN=1` it drops the `gh` tokens and
+  points `GH_CONFIG_DIR` nowhere. It mirrors the server's
+  `internal/platform/childenv/agent.go`.
+
   **The allowlist did not change for either new method, and that is deliberate.**
   Neither takes a caller-supplied environment: `mobile.*` hands its children this
   process's own environment (which carries no credential by construction — the
@@ -1372,8 +1481,7 @@ non-zero exit — never a zero-value default silently wired in. **Unknown fields
 are refused too** (`DisallowUnknownFields`), which is why `main_test.go` reads
 `../src/main/runner/env.ts` and checks every key it sends against this
 struct: the document crosses two languages with no compiler between them, and it
-has already broken once that way. `antigravity_bin` is one such unknown field
-on purpose: this runner has no Antigravity flavor.
+has already broken once that way.
 
 - **The five mobile fields are optional because their ABSENCE is meaningful.** A
   Mac with no Xcode has no simulators; a Mac with no Android SDK has no
@@ -1407,10 +1515,8 @@ on purpose: this runner has no Antigravity flavor.
   OpenCode installed is a common state — a member may run every task with
   their own API keys through the executor — and `claude.run`, `cursor.run`
   and `models.list` answer `not_ready` for the missing one rather than
-  exec'ing `""`. Present, each must be an absolute path. There is no `antigravity_bin`: this runner has no
-  Antigravity flavor, so a supervisor sending it fails loudly at startup
-  (`DisallowUnknownFields`) instead of this Mac quietly accepting a capability
-  it does not implement.
+  exec'ing `""`. Present, each must be an absolute path.
+  `antigravity_bin` is the same, for `antigravity.run`.
 
 - **`executor_bin` is optional and `executor_data_dir` comes with it.** Absent,
   `agent.run` and `llm.complete` answer `not_ready`. `providers`
@@ -1481,7 +1587,14 @@ runner's whole life and ends it first in `stop()`.
 
 ```json
 {"type":"preflight","report":{ … }}
+{"type":"wake"}
+{"type":"listening"}
 ```
+
+`wake` is the cloud's signal that calls are waiting: the runner claims at
+once. `listening` is the app saying, every few minutes, that it would hear
+that signal: while it keeps coming, hellos happen at the control plane's idle
+interval instead of the short one.
 
 A control line this build does not understand is logged and skipped. The tunnel
 is the valuable thing this process holds; tearing it down over an unknown
@@ -1496,17 +1609,6 @@ a contract with `../src/main/runner/runner-log.ts`; changing one is a
 two-file change.
 
 The runner token must never appear in a log line. There is a test for it.
-
-**yamux logs through the same logger**, not to stderr where it defaults
-(`yamuxLogger` and `yamuxRecord` in `main.go`). Its lines arrive as ordinary
-records — `level`, `message`, `time`, no new field names, the `yamux: ` prefix
-kept in the message — so the supervisor needs no case for them. Its `[ERR]` and
-`[WARN]` tags become the record's level while a session is live, because a
-keepalive that failed is the reason the tunnel is about to drop and is worth
-seeing. Once shutdown has started they are debug: tearing the session down is
-how this program quits, the mux then calling the closed connection an error is
-not a fault, and an `ERR` in the log tail on every clean quit teaches people to
-ignore the log they will need when something is genuinely wrong.
 
 ## Development
 

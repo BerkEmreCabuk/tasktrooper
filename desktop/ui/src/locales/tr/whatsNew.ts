@@ -8,6 +8,36 @@ export const whatsNew = {
     help: "TaskTrooper'ın son sürümünde nelerin değiştiğini gör.",
     open: "Yenilikleri göster",
   },
+  v0_3_23: {
+    title: "Projeyi tek adımda ekle, çalışmayı canlı izle, kitle araştırması kendi bilgisayarında",
+    items: {
+      addProject: "Depo eklemek tek adım: kaynağı seç, kurulum kendi kendine çalışsın. Depo sayfası önce senden bekleneni gösteriyor.",
+      liveSteps: "Bilgisayarında çalışan bir görev, sırada bekliyor görünmek yerine adımlarını görev çekmecesinde canlı gösteriyor.",
+      audienceOnPc: "Hesapla kullanırken kitleler, çalışmalar ve raporlar kendi bilgisayarında, kendi ajanınla yazılıyor.",
+      toolsReady: "Ajanlar artık bir sohbete ya da göreve panonun araçları olmadan başlamıyor; PM bir araca erişemediğini söylemeyi bırakıyor.",
+    },
+  },
+  v0_3_22: {
+    title: "Kod indeksi her depoda tamamlanıyor, PM mağaza yorumlarını okuyor, en düşük sürüm macOS 13",
+    items: {
+      codeIndex: "Türkçe ve İngilizce dışındaki diğer metinleri içeren kod artık deponun indeksini düşürmüyor. Önceden başarısız olduysa depo ayarlarından yeniden indeksle; başarısız indeks artık nedenini söylüyor.",
+      setupAndScan: "Kurulum taraması ne yaptığını ve ne kadar sürdüğünü gösteriyor; ekip adımı tüm ajanların gelmesini bekliyor.",
+      storeReviews: "PM'in fikir raporları rakipleri karşılaştırıyor ve uygulamanın App Store ile Google Play yorumlarını okuyor.",
+      telemetryConvention: "Ajanlar bileşenlerine OpenTelemetry'yi tek bir standartla ekliyor; uygulama, telemetride neyin eksik olduğunu söylüyor.",
+      macos13: "macOS uygulaması artık macOS 13 veya üstünü gerektiriyor.",
+    },
+  },
+  v0_3_21: {
+    title: "Yeni bir İngilizce ses, daha sağlam sohbetler ve kendi bilgisayarında ekip çalıştırmaları",
+    items: {
+      englishVoice: "Ajanlar İngilizceyi tiny-voca ile konuşuyor: Ayarlar → Ses'te dilin altından kadın ya da erkek sesini seç. Türkçe kendi sesini koruyor, uygulamadaki ses dosyaları da çok daha küçük.",
+      chatFixes: "Bir ajanı uyandıran arka plan güncellemesi artık sohbette senin yazdığın bir mesaj gibi görünmüyor; ajanı yarıda duran bir sohbet de artık yanıt bekler halde kalmıyor.",
+      testRepos: "Test edilen uygulama artık GitHub girişini kullanamaz: önizlemeler, kontroller ve QA onsuz çalışır, böylece testler hesabında yeni depolar bırakamaz.",
+      safeSessions: "Hedef kitle görüşmesi gibi yalnızca bir soruya yanıt veren oturumlar artık görev çalıştırmasının bilgisayarındaki erişimini almıyor. Uygulama yerel sunucusuna anahtarlarını da daha güvenli veriyor ve her açılışta yeni bir API anahtarı üretiyor.",
+      teamRuns: "Ekip sürümü: pano görevleri üyenin kendi bilgisayarında çalışabilir ve uygulama yeniden başladıktan sonra sürer. Ajanlar ayrıca bir yöneticinin bilgisayarında geçmiş işlerini değerlendirebilir; bu varsayılan olarak kapalıdır ve bir yönetici onaylamadan hiçbir şey değişmez.",
+      simulators: "Ekip sürümü: ajanlar mobil uygulamaları bilgisayarında çalışan simülatör ve emülatörlerde kontrol edebilir. Varsayılan olarak kapalıdır, masaüstü uygulamasının ayarlarından sen açarsın; kullanımdaki bir cihaza dokunulmaz.",
+    },
+  },
   v0_3_20: {
     title: "Operasyonlar'da TaskTrooper Telemetry, FigCraft'ta çizen tasarımcı, deploy işaretleri",
     items: {

@@ -433,5 +433,5 @@ func verifyEnv(parent, overlay []string) []string {
 	extra = append(extra, overlay...)
 	extra = append(extra, "npm_config_yes=false")
 	extra = append(extra, dotnetQuietEnv...)
-	return childenv.For(parent, extra)
+	return childenv.AgentWithoutGitHub(childenv.For(parent, extra))
 }

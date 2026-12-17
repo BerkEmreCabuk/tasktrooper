@@ -24,6 +24,14 @@ export type WhatsNewRecord = WhatsNewEntry | WhatsNewSkip;
 
 export const WHATS_NEW: readonly WhatsNewRecord[] = [
   {
+    version: "0.3.22",
+    items: ["codeIndex", "setupAndScan", "storeReviews", "telemetryConvention", "macos13"],
+  },
+  {
+    version: "0.3.21",
+    items: ["englishVoice", "chatFixes", "testRepos", "safeSessions", "teamRuns", "simulators"],
+  },
+  {
     version: "0.3.20",
     items: ["operationsSource", "agentTools", "deployMarkers", "figcraftDesigner", "telemetryScreens"],
   },
@@ -54,6 +62,10 @@ export const WHATS_NEW: readonly WhatsNewRecord[] = [
   {
     version: "0.3.13",
     items: ["tunnel", "audience", "telemetry", "repoSetup", "runTrace", "reviewHistory"],
+  },
+  {
+    version: "0.3.23",
+    items: ["addProject", "liveSteps", "audienceOnPc", "toolsReady"],
   },
 ];
 
