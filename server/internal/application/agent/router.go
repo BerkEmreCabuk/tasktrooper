@@ -30,6 +30,13 @@ type Router struct {
 	loop     Runner
 	mu       sync.RWMutex
 	executor port.TaskExecutor
+	hostOnly bool
+}
+
+// NewHostRouter routes every provider to the executor: a process with no
+// agent loop of its own for these runs (a board run on a member's computer).
+func NewHostRouter(ex port.TaskExecutor) *Router {
+	return &Router{executor: ex, hostOnly: true}
 }
 
 func NewRouter(loop Runner) *Router {
@@ -57,14 +64,14 @@ func (r *Router) SupportsHostExecution(provider domain.LLMProviderType) bool {
 }
 
 func (r *Router) Run(ctx context.Context, messages []domain.Message, model string, provider domain.LLMProviderType, policy domain.ToolPolicy, opts ...RunOption) (domain.AgentResponse, error) {
-	if !domain.RequiresHostExecutor(provider) {
+	if !r.hostOnly && !domain.RequiresHostExecutor(provider) {
 		return r.loop.Run(ctx, messages, model, provider, policy, opts...)
 	}
 	return r.execute(ctx, messages, model, provider, policy, opts)
 }
 
 func (r *Router) RunTask(ctx context.Context, messages []domain.Message, model string, provider domain.LLMProviderType, policy domain.ToolPolicy, opts ...RunOption) (domain.AgentResponse, error) {
-	if !domain.RequiresHostExecutor(provider) {
+	if !r.hostOnly && !domain.RequiresHostExecutor(provider) {
 		return r.loop.RunTask(ctx, messages, model, provider, policy, opts...)
 	}
 
@@ -91,7 +98,13 @@ func (r *Router) execute(
 	cfg := applyRunOptions(opts)
 
 	workDir := registry.EffectiveWorkspaceDir(ctx)
-	if workDir == "" {
+	if cfg.files == domain.FilesNone {
+		// Its caller's repository is not its to see, not even its settings.
+		workDir = ""
+	}
+	// A host-only run's loop is another process on this computer: no workspace
+	// means a run without file tools, never a scratch directory.
+	if workDir == "" && !r.hostOnly {
 		if !cfg.scratchWorkspace {
 			return domain.AgentResponse{}, fmt.Errorf(
 				"this agent runs on %s, which is a process and needs a working directory, "+
@@ -126,14 +139,20 @@ func (r *Router) execute(
 		MaxTurns:  cfg.maxTurns,
 		Effort:    cfg.effort,
 		Policy:    policy,
+		Files:     cfg.files,
 		WorkDir:   workDir,
 		Env:       registry.SessionEnvFromContext(ctx),
 		TaskKey:   cfg.cliLabel,
 		TaskTitle: cfg.cliTitle,
 	}
+	addressRemoteRun(ctx, &req)
 
 	// Resume the CLI session with the trailing instruction rather than replaying the whole flattened history.
 	session := CLISessionFromContext(ctx)
+	if cfg.files.Limited() {
+		req.Env = nil
+		session = nil
+	}
 	if id := session.ID(); id != "" {
 		if tail := resumeTail(messages); tail != "" {
 			req.ResumeSessionID = id

@@ -75,6 +75,11 @@ runtime (`src/main/account/mode.ts`, persisted as `mode` in `settings.json`):
   (`server/internal/adapter/local/appiumhub`). The preflight still detects
   Appium and its drivers; do not bring back an appium child or a "does anything
   use mobile" poll — only the backend sees the calls that need the hub.
+- **Secrets for the backend go on its stdin, nowhere else.** One JSON line
+  (`supervisor/env.ts#agentServerStdin`) on every spawn, announced by
+  `SECRETS_ON_STDIN=1`; the pipe stays open, its closing is still "stop". Never
+  argv or an environment block: both stay readable to every process of the same
+  user. The API key is new on every launch (`secrets.ts#forLaunch`).
 - **`mcp_secrets_key` must never be regenerated** on an install that has stored
   provider credentials — they are encrypted with it.
 - **`src/shared/` may not import Electron or Node.** Enforced by eslint.
@@ -251,6 +256,36 @@ manager only runs the tunnel and tells the page its address.
   `127.0.0.1:4040` by default) as the fallback. A quick Cloudflare URL changes
   on every start; a named tunnel's is `https://<hostname>`.
 
+## Agents and this computer's simulators
+
+Account mode only (`agentDevices` in `settings.json`, bridge 13,
+`cloud:agent-devices:*`). Off by default. The page may turn it off; turning it on
+is confirmed in `main/runner/devices-consent.ts`'s native dialog (Return and Escape
+decline). The runner gets it as `allow_devices` and as the control line `devices`,
+and is what enforces it. Signing out turns it off. `devicesInUse` comes from the
+runner's log (`runner-log.ts`) and is shown in the tray and on the settings card.
+It is the person's choice of what TaskTrooper does, not a boundary: an agent that
+may edit this user's files can edit settings.json too (the next runner start reads
+it). Local mode has no such switch and behaves as before.
+
+## A board run's steps on this computer
+
+Account mode only (`src/main/runner/run-activity.ts`, bridge 14
+`runner.runActivity`, `cloud:runner:run-activity`). The executor writes the
+steps of the board runs it carries out to
+`<executorDataDir()>/board-runs/<run id>.activity.jsonl` and sends them
+nowhere (`server/.ai/executor.md`, "Board runs"); this is how the person whose
+computer runs an agent watches it. The page sends a run id and `afterSeq`:
+`validateRunActivity` takes a UUID and nothing else, main builds the path, and
+the usual trusted-origin guard plus an account-mode check come first. The
+answer is `{steps, last, live, known}`: at most 500 steps a call (`live` stays
+true until the rest is read), a half-written last line left out, `known: false`
+for a missing file, a link or one over 8 MB. Lines that are not a step are
+skipped. It is polled, about every 1.5 s while the task's drawer shows the run;
+there is no push. The steps are the agent's own words, tool arguments and tool
+output, scrubbed of secrets by the executor, so they name files of the run's
+checkout; nothing of them leaves the page.
+
 ## Usage statistics
 
 The main process sends GA4 Measurement Protocol events so the owner can count
@@ -315,6 +350,7 @@ are used (`src/main/analytics/`). No SDK; the page only hands events over.
 | Toolchain setup: the install table, detectors, recipe strategies, the job | `src/main/toolchain/` |
 | Who may call the cloud bridge | `src/main/sender-guard.ts` |
 | Account mode's supervisor, the runner child, its stdin config, its log | `src/main/runner/` |
+| The steps of a board run this computer carries out, read for the page | `src/main/runner/run-activity.ts` |
 | Runner pairing (`pairing.bin`), provider keys (`providers.bin`), MCP servers (`mcp-servers.bin`) | `src/main/config/pairing.ts`, `providers.ts`, `mcp-servers.ts` |
 | The API-key window, its rules, its page | `src/main/keys/`, `src/preload/keys.ts`, `src/renderer/keys/` |
 | The Go runner and its executor supervision | `runner/` (its own `CLAUDE.md`) |
@@ -328,9 +364,9 @@ are separate declarations and must be changed together.
 
 ```ts
 window.__tasktrooperDesktop = {
-  info(), apiBase?, apiToken?, bridgeVersion: 7, mode: "local" | "account",
+  info(), apiBase?, apiToken?, bridgeVersion: 14, mode: "local" | "account",
   account: { signIn(origin?), signOut(), state(), openKeys(prefill?), mcp: { list(), set(server), remove(name) } },
-  runner: { snapshot, subscribe, connect, ..., pair, unpair, pairing, restart },
+  runner: { snapshot, subscribe, connect, ..., pair, unpair, pairing, restart, wake, wakeListening, runActivity({runId, afterSeq?}) },
   updates: { status, subscribe, check, restart },
   analytics: { get(), set(on), track({name, params}), identify(userId) },
   toolchain: { report(force?), plan(ids), state(), subscribe, install(ids), cancel(), dismiss(), openPage(id) }
@@ -347,7 +383,18 @@ the page half's `{mode, origin?, temporaryLocal?}`. `bridgeVersion` 2 added
 `account.openKeys()` and `temporaryLocal`, 3 `openKeys(prefill)`, 4 `analytics`,
 5 `toolchain` (required here, optional `toolchain?` on the page's half), 6
 `account.mcp` and `openKeys({mcp})` (optional `mcp?` on the page's half), 7
-`analytics.track()`/`identify()` (optional on the page's half).
+`analytics.track()`/`identify()` (optional on the page's half), 10
+`runner.wake()` (optional `wake?` on the page's half): the account's page
+relays the cloud's wake signal (its own `runner_wakes/{uid}` Firestore
+document) and the runner claims the calls waiting for this computer; it
+carries nothing and is ignored outside account mode. 12 `account.reflection`
+(optional on the page's half): the person's yes, in a native dialog
+(`reflection-dialog.ts`), to their company's reflection on this computer, kept
+per company and person (`config/reflection-consent.ts`) and told to the runner
+on its control line at every start and change. 13 `agentDevices` (above).
+14 `runner.runActivity()` (optional `runActivity?` on the page's half): the
+steps of a board run this computer carries out, by the run's id, from this
+computer's disk; refused outside account mode.
 `ToolchainId` is the twenty-seven ids in `TOOLCHAIN_IDS`, in the same order on
 both halves.
 

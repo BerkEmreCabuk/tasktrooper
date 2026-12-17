@@ -720,7 +720,7 @@ the job's repository reads through, or none does yet, are listed and accepted
 (`ToolKit.SourceUse`). Outside a job, a run bound to a repository may name only
 that one (`guard.observability_outside_run_repository`). A job's turn also runs
 under its kind's tool ceiling (`opsai.JobTools`). Granted to
-`release-engineer` only (`roleObservabilityTools`), together with
+`release-engineer` only, `check_otel_conformance` apart (`roleObservabilityTools`), together with
 `codebase_search`, `create_board_task` and `update_board_task` for the
 "enable observability" card. API details: `.ai/api-spec.md` → "Error
 definitions and AI suggestions".
@@ -761,6 +761,13 @@ definitions and AI suggestions".
   environment already has a rule for that signal (or that query), nothing is
   stored and `{existing_rule: {id, name, signal, enabled, created_by}}` comes
   back.
+
+- **`check_otel_conformance`** `{component, environment?, repository_id?}` —
+  `signals.Service.Conformance`: what the connected data sources returned in the
+  last hour judged against the OpenTelemetry convention
+  (`docs/otel-conventions.md`) → `{component, conformance}`, the body of `GET
+  …/observability/conformance`. Read-only; also granted to QA and the five developer
+  agents (`roleTelemetryDiagnoseTools`).
 
 ## MCP Tools
 
@@ -846,6 +853,14 @@ layer an **unindexed-edit overlay** on top: `buildOverlay` shells `git -C <sessi
 and returns the changed files' bytes as `Snippet`, so uncommitted edits show up without a re-index.
 A stale index (migration 116) refuses with `domain.ErrIndexEmbeddingStale` rather than returning
 results a different embedding model produced.
+
+### `list_store_reviews` (Product Manager)
+
+`adapter/tools/ops` over `storeops.Service.Reviews`, with the store credentials of Settings → Integrations. `{repository?, limit?}` (name or
+id; 50 per store, 100 at most). Answers one entry per store with its own `status` (`ok`, `not_connected`, `no_app_linked`, `forbidden`,
+`failed`) and a `coverage` sentence (`guard.store_reviews_coverage`): Play serves only last week's production reviews that have a comment,
+the App Store only written reviews. Author names are never decoded; titles, bodies and the whole answer are capped; the text is strangers'
+and goes out under `guard.store_reviews_notice`. Play needs the service account's "Reply to reviews" permission.
 
 ### `audience_*` / `study_*` (audience research, Product Manager)
 

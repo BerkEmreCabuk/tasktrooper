@@ -190,6 +190,11 @@ export const CLOUD_CHANNELS = {
   accountMcpSet: "cloud:account:mcp-set",
   accountMcpRemove: "cloud:account:mcp-remove",
 
+  /** Whether reflection may run on this computer; accepting asks in a native dialog. */
+  accountReflectionGet: "cloud:account:reflection-get",
+  accountReflectionAccept: "cloud:account:reflection-accept",
+  accountReflectionWithdraw: "cloud:account:reflection-withdraw",
+
   runnerSnapshot: "cloud:runner:snapshot",
   runnerConnect: "cloud:runner:connect",
   runnerDisconnect: "cloud:runner:disconnect",
@@ -214,6 +219,17 @@ export const CLOUD_CHANNELS = {
   runnerUnpair: "cloud:runner:unpair",
   runnerPairingInfo: "cloud:runner:pairing-info",
   runnerRestart: "cloud:runner:restart",
+  /**
+   * Account mode only: the account's page saw the cloud's signal that calls
+   * wait for this computer, so the runner collects them now. Carries nothing.
+   */
+  runnerWake: "cloud:runner:wake",
+  runnerListening: "cloud:runner:listening",
+  /**
+   * Account mode only: the steps of a board run this computer carries out,
+   * read from the executor's own file. Takes a run id, never a path.
+   */
+  runnerRunActivity: "cloud:runner:run-activity",
 
   settingsGet: "cloud:settings:get",
   settingsSetPreferences: "cloud:settings:set-preferences",
@@ -273,6 +289,14 @@ export const CLOUD_CHANNELS = {
   analyticsSet: "cloud:analytics:set",
   analyticsTrack: "cloud:analytics:track",
   analyticsIdentify: "cloud:analytics:identify",
+
+  /**
+   * Whether agents may use this computer's simulators and emulators. Account
+   * mode only. The decision is kept here and enforced by the runner; a yes is
+   * the person's, in a native dialog (see `main/ipc.ts`).
+   */
+  agentDevicesGet: "cloud:agent-devices:get",
+  agentDevicesSet: "cloud:agent-devices:set",
 
   /**
    * Toolchain setup: detecting and installing the developer tools agents use

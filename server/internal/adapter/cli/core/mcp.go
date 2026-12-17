@@ -24,6 +24,10 @@ type MCPRun struct {
 	Label         string
 	RequiresTools bool
 	SkillsOnDisk  bool
+	// Member is whose computer a remote run executes on; the tools that
+	// computer serves on its own surface are listed for the run. Empty for a
+	// run in this process.
+	Member string
 }
 
 // MCPProvider mints the run-scoped MCP config and a release function that
@@ -45,6 +49,15 @@ func ResolveMCP(ctx context.Context, provider MCPProvider, static MCPConfig, run
 		return MCPConfig{}, release, err
 	}
 	return cfg, release, nil
+}
+
+// ResolveRunMCP is ResolveMCP for a run whose reach may be limited: one that
+// may read nothing is given no server either.
+func ResolveRunMCP(ctx context.Context, provider MCPProvider, static MCPConfig, files domain.FileAccess, run MCPRun) (MCPConfig, func(), error) {
+	if files == domain.FilesNone {
+		return MCPConfig{}, func() {}, nil
+	}
+	return ResolveMCP(ctx, provider, static, run)
 }
 
 // ToolManifest renders the run's tool list into prose the system prompt can

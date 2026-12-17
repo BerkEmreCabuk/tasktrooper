@@ -29,6 +29,7 @@ import (
 //	POST /claude.run          → 200 application/x-ndjson, streamed
 //	POST /opencode.run        → 200 application/x-ndjson, streamed
 //	POST /cursor.run          → 200 application/x-ndjson, streamed
+//	POST /antigravity.run     → 200 application/x-ndjson, streamed
 //	POST /workspace.prepare   → 200 application/json
 //	POST /workspace.ensure    → 200 application/json
 //	POST /toolchain.detect    → 200 application/json
@@ -51,6 +52,12 @@ import (
 //	POST /index.status        → the local executor's status and body
 //	POST /index.search        → the local executor's status and body
 //	POST /index.cancel        → the local executor's status and body
+//	POST /board.offer         → the local executor's status and body
+//	POST /board.stop          → the local executor's status and body
+//	POST /audience.offer      → the local executor's status and body
+//	POST /audience.stop       → the local executor's status and body
+//	POST /audience.page       → the local executor's status and body
+//	POST /reflect.start       → 200 application/json; the result goes to the mailbox later
 //	POST /ghrunner.prepare    → the local executor's status and body
 //	POST /ghrunner.start      → the local executor's status and body
 //	POST /ghrunner.status     → the local executor's status and body
@@ -100,6 +107,7 @@ const maxConcurrentSessions = 16
 const (
 	codeBadRequest        = "bad_request"        // malformed, or naming something outside the workspace
 	codeUnsupportedMethod = "unsupported_method" // no such path, or the wrong HTTP method on one
+	codeConsentRequired   = "consent_required"   // reflect.start: nobody at this computer has accepted it
 	codeNotReady          = "not_ready"          // the answer genuinely does not exist yet
 	codeCancelled         = "cancelled"          // the caller asked, or the tunnel went away
 	codeUpstream          = "upstream"           // something this Mac depends on failed (the embedding engine, a git remote)
@@ -124,7 +132,7 @@ func statusFor(code string) int {
 		return http.StatusBadRequest
 	case codeUnsupportedMethod, codeUnknownRun:
 		return http.StatusNotFound
-	case codeNotReady:
+	case codeNotReady, codeConsentRequired:
 		return http.StatusConflict
 	case codeCancelled:
 		return statusCancelled
@@ -275,6 +283,21 @@ func (s *runnerServer) cancelRun(id string) bool {
 	return true
 }
 
+// awaitCallEnd waits for a call that is not a durable run to end.
+func (s *runnerServer) awaitCallEnd(ctx context.Context, id string, within time.Duration) bool {
+	for deadline := time.Now().Add(within); ; time.Sleep(20 * time.Millisecond) {
+		s.mu.Lock()
+		_, live := s.runs[id]
+		s.mu.Unlock()
+		if !live {
+			return true
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return false
+		}
+	}
+}
+
 // handler is the routing table. `http.ServeMux` would answer an unknown path
 // with its own plain-text 404, and every failure this program produces has to
 // be the JSON shape callers parse — so the mux is explicit.
@@ -310,6 +333,8 @@ func (s *runnerServer) handler() http.Handler {
 			route(http.MethodPost, s.handleOpencodeRun)
 		case "/cursor.run":
 			route(http.MethodPost, s.handleCursorRun)
+		case "/antigravity.run":
+			route(http.MethodPost, s.handleAntigravityRun)
 		case "/workspace.prepare":
 			route(http.MethodPost, s.handlePrepare)
 		case "/workspace.ensure":
@@ -318,6 +343,8 @@ func (s *runnerServer) handler() http.Handler {
 			route(http.MethodPost, s.handleToolchain)
 		case "/embeddings.create":
 			route(http.MethodPost, s.handleEmbeddings)
+		case "/reflect.start":
+			route(http.MethodPost, s.handleReflectStart)
 		case "/mobile.devices":
 			route(http.MethodGet, s.handleMobileDevices)
 		case "/mobile.boot":
@@ -361,6 +388,18 @@ func (s *runnerServer) handler() http.Handler {
 			route(http.MethodPost, s.handleIndexSearch)
 		case "/index.cancel":
 			route(http.MethodPost, s.handleIndexCancel)
+		case "/board.offer":
+			// A board run for the executor to take (executor_board.go).
+			route(http.MethodPost, s.handleBoardOffer)
+		case "/board.stop":
+			route(http.MethodPost, s.handleBoardStop)
+		case "/audience.offer":
+			// Audience research for the executor to carry out (executor_audience.go).
+			route(http.MethodPost, s.handleAudienceOffer)
+		case "/audience.stop":
+			route(http.MethodPost, s.handleAudienceStop)
+		case "/audience.page":
+			route(http.MethodPost, s.handleAudiencePage)
 		case "/ghrunner.prepare":
 			// This computer's GitHub Actions runners (executor_ghrunner.go).
 			route(http.MethodPost, s.handleGitHubRunnerPrepare)
@@ -580,7 +619,7 @@ func (s *runnerServer) handleClaudeRun(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.leaveRun()
 
-	run, releaseSlot, queued := s.queueDurable(w, r, id, "claude.run")
+	run, releaseSlot, queued := s.queueDurable(w, r, id, "claude.run", prepared.dir)
 	if !queued {
 		return
 	}
@@ -613,7 +652,7 @@ func (s *runnerServer) handleClaudeRun(w http.ResponseWriter, r *http.Request) {
 			// spawnClaude — so the credential values that authenticate it are
 			// exactly the ones a misbehaving tool on the far side could echo
 			// back into the transcript.
-			redact: heldSecretRedactor(s.cfg.policy, surface.held()),
+			redact: s.redactor(surface.held()),
 		}
 		// The first line, always, and it carries the id — including one this
 		// side generated, which is the only way a caller that did not choose
@@ -749,6 +788,11 @@ type cancelResponse struct {
 	V         int    `json:"v"`
 	ID        string `json:"id"`
 	Cancelled bool   `json:"cancelled"`
+	// Ended says that no process of the call is left, Stopping that this could
+	// not be waited for: ask again. An answer with neither is from a runner
+	// that answers as soon as it has asked.
+	Ended    bool `json:"ended"`
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 // handleCancel is the explicit trigger. The other one is the client closing the
@@ -776,7 +820,8 @@ func (s *runnerServer) handleCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	cancelled := s.state.runs.cancelRun(req.ID) || s.cancelRun(req.ID)
 	log.Info().Str("call", req.ID).Bool("found", cancelled).Msg("cancel requested")
-	writeJSON(w, http.StatusOK, cancelResponse{V: protocolVersion, ID: req.ID, Cancelled: cancelled})
+	ended := s.state.runs.awaitEnd(r.Context(), req.ID, drainBudget) && s.awaitCallEnd(r.Context(), req.ID, drainBudget)
+	writeJSON(w, http.StatusOK, cancelResponse{V: protocolVersion, ID: req.ID, Cancelled: cancelled, Ended: ended, Stopping: !ended})
 }
 
 // --- plumbing ---------------------------------------------------------------

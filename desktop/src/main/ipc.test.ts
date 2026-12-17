@@ -44,6 +44,9 @@ function from(sender: ReturnType<typeof contents>, url: string) {
 function wire(mode: "local" | "account" = "account", consent: boolean | Promise<boolean> = true, plan: string[] | null = null) {
   ipc.handlers.clear();
   const calls: string[] = [];
+  let accepted = false;
+  const paired = true;
+  let devicesAllowed = false;
   const state = (): ProviderKeysState => ({
     providers: [{ id: "anthropic", type: "anthropic", hasKey: true }],
     runnerRestarting: false,
@@ -66,7 +69,17 @@ function wire(mode: "local" | "account" = "account", consent: boolean | Promise<
           ? { name: request.name, added: true, command: "uvx", args: ["mcp-for-blender"], values: [], kept: [] }
           : null,
       confirmMcpServer: (asked: { name: string }) => (calls.push(`mcp-confirm ${asked.name}`), Promise.resolve(consent)),
+      accountReflectionState: () => ({ paired, accepted }),
+      accountReflectionPairing: () => (calls.push("reflection-pairing"), { tenant_id: "t", member_uid: "u" }),
+      accountReflectionAccept: (asked: { member_uid: string }) => void (calls.push(`reflection-accept ${asked.member_uid}`), (accepted = true)),
+      accountReflectionWithdraw: () => void (calls.push("reflection-withdraw"), (accepted = false)),
+      confirmReflection: () => (calls.push("reflection-confirm"), Promise.resolve(consent)),
       accountMode: () => mode,
+      runActivity: (runId: string, afterSeq: number) =>
+        (calls.push(`run-activity ${runId} ${afterSeq}`), Promise.resolve({ steps: [], last: afterSeq, live: true, known: true })),
+      agentDevices: () => ({ allowed: devicesAllowed, inUse: 0 }),
+      setAgentDevices: (on: boolean) => (calls.push(`devices-set ${on}`), { allowed: (devicesAllowed = on), inUse: 0 }),
+      confirmAgentDevices: () => (calls.push("devices-confirm"), Promise.resolve(consent)),
       analyticsState: () => (calls.push("analytics-get"), { available: true, enabled: true, forcedOff: false }),
       setAnalytics: (on: boolean) => (calls.push(`analytics-set ${on}`), { available: true, enabled: on, forcedOff: false }),
       trackAnalytics: (name: string, params: Record<string, string | number>) =>
@@ -159,6 +172,58 @@ describe("shell:keys:*", () => {
     expect(refusal).toMatch(/invalid request: keys.set.api_key/);
     expect(refusal).not.toContain(SECRET);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("cloud:agent-devices:*", () => {
+  it("takes a yes only from the native dialog, and a no from the page", async () => {
+    const page = from(accountView, `${ACCOUNT}/settings`);
+    const declined = wire("account", false);
+    await expect(declined.invoke(CLOUD_CHANNELS.agentDevicesSet, page, { on: true })).rejects.toThrow(/declined/);
+    expect(declined.calls).toEqual(["devices-confirm"]);
+    const { calls, invoke } = wire("account", true);
+    await expect(invoke(CLOUD_CHANNELS.agentDevicesSet, page, { on: true })).resolves.toMatchObject({ allowed: true });
+    await expect(invoke(CLOUD_CHANNELS.agentDevicesSet, page, { on: false })).resolves.toMatchObject({ allowed: false });
+    expect(calls).toEqual(["devices-confirm", "devices-set true", "devices-set false"]);
+  });
+
+  it("is account mode's, the page's and a boolean's", async () => {
+    const local = wire("local");
+    await expect(local.invoke(CLOUD_CHANNELS.agentDevicesSet, from(accountView, ACCOUNT), { on: true })).rejects.toThrow();
+    const { calls, invoke } = wire("account");
+    await expect(invoke(CLOUD_CHANNELS.agentDevicesSet, from(chrome, "file:///x.html"), { on: true })).rejects.toThrow(/refused/);
+    await expect(invoke(CLOUD_CHANNELS.agentDevicesSet, from(accountView, ACCOUNT), { on: 1 })).rejects.toThrow(/invalid request/);
+    expect([...local.calls, ...calls]).toEqual([]);
+  });
+});
+
+describe("cloud:runner:run-activity", () => {
+  const RUN = "0b1f6a52-7c1e-4a5b-9a53-0d6b1a2c3d4e";
+
+  it("reads a run's steps for the account's page, by the run's id", async () => {
+    const { calls, invoke } = wire("account");
+    const page = from(accountView, `${ACCOUNT}/board`);
+    await expect(invoke(CLOUD_CHANNELS.runnerRunActivity, page, { runId: RUN.toUpperCase(), afterSeq: 12 })).resolves.toEqual({
+      steps: [],
+      last: 12,
+      live: true,
+      known: true,
+    });
+    await invoke(CLOUD_CHANNELS.runnerRunActivity, page, { runId: RUN });
+    expect(calls).toEqual([`run-activity ${RUN} 12`, `run-activity ${RUN} 0`]);
+  });
+
+  it("is account mode's and the page's, and takes an id, never a path", async () => {
+    const local = wire("local");
+    await expect(local.invoke(CLOUD_CHANNELS.runnerRunActivity, from(accountView, ACCOUNT), { runId: RUN })).rejects.toThrow(/account mode only/);
+    const { calls, invoke } = wire("account");
+    await expect(invoke(CLOUD_CHANNELS.runnerRunActivity, from(chrome, "file:///x.html"), { runId: RUN })).rejects.toThrow(/refused/);
+    await expect(invoke(CLOUD_CHANNELS.runnerRunActivity, from(accountView, "https://evil.example/board"), { runId: RUN })).rejects.toThrow(/refused/);
+    for (const runId of ["../../pairing.bin", `../${RUN}`, `${RUN}.json`, "/etc/passwd", "", 7]) {
+      await expect(invoke(CLOUD_CHANNELS.runnerRunActivity, from(accountView, ACCOUNT), { runId })).rejects.toThrow(/invalid request/);
+    }
+    await expect(invoke(CLOUD_CHANNELS.runnerRunActivity, from(accountView, ACCOUNT), { runId: RUN, path: "/x", afterSeq: -1 })).rejects.toThrow(/invalid request/);
+    expect([...local.calls, ...calls]).toEqual([]);
   });
 });
 
@@ -364,6 +429,46 @@ describe("cloud:account:mcp-*", () => {
       }
     }
     expect(calls).toEqual([]);
+  });
+});
+
+describe("cloud:account:reflection-*", () => {
+  const page = from(accountView, ACCOUNT);
+
+  it("asks the person once, and can be withdrawn", async () => {
+    const { calls, invoke } = wire();
+    await expect(invoke(CLOUD_CHANNELS.accountReflectionGet, page)).resolves.toEqual({ paired: true, accepted: false });
+    await expect(invoke(CLOUD_CHANNELS.accountReflectionAccept, page)).resolves.toEqual({ paired: true, accepted: true });
+    await invoke(CLOUD_CHANNELS.accountReflectionAccept, page);
+    await expect(invoke(CLOUD_CHANNELS.accountReflectionWithdraw, page)).resolves.toEqual({ paired: true, accepted: false });
+    expect(calls).toEqual(["reflection-pairing", "reflection-confirm", "reflection-accept u", "reflection-withdraw"]);
+  });
+
+  it("accepts nothing when the person declines, or while the dialog is open", async () => {
+    const no = wire("account", false);
+    await expect(no.invoke(CLOUD_CHANNELS.accountReflectionAccept, page)).rejects.toThrow(/declined/);
+    expect(no.calls).toEqual(["reflection-pairing", "reflection-confirm"]);
+
+    let agree: (yes: boolean) => void = () => undefined;
+    const open = wire("account", new Promise<boolean>((resolve) => (agree = resolve)));
+    const first = open.invoke(CLOUD_CHANNELS.accountReflectionAccept, page);
+    await expect(open.invoke(CLOUD_CHANNELS.accountReflectionAccept, page)).rejects.toThrow(/busy/);
+    agree(true);
+    await first;
+    expect(open.calls).toEqual(["reflection-pairing", "reflection-confirm", "reflection-pairing", "reflection-accept u"]);
+  });
+
+  it("is account mode's only, and only the account page's", async () => {
+    const channels = [CLOUD_CHANNELS.accountReflectionGet, CLOUD_CHANNELS.accountReflectionAccept, CLOUD_CHANNELS.accountReflectionWithdraw];
+    const local = wire("local");
+    for (const channel of channels) await expect(local.invoke(channel, page)).rejects.toThrow(/account mode only/);
+    const { calls, invoke } = wire();
+    for (const channel of channels) {
+      for (const sender of [from(keysWindow, KEYS_PAGE), from(chrome, "file:///app/dist/renderer/index.html"), from(contents(99), ACCOUNT)]) {
+        await expect(invoke(channel, sender)).rejects.toThrow(/refused/);
+      }
+    }
+    expect([...calls, ...local.calls]).toEqual([]);
   });
 });
 

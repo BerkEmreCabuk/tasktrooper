@@ -17,6 +17,8 @@ type SessionStore interface {
 	ListByAgent(ctx context.Context, agentID uuid.UUID, limit, offset int) ([]domain.Session, error)
 	ListMessages(ctx context.Context, sessionID uuid.UUID) ([]domain.SessionMessage, error)
 	AppendMessage(ctx context.Context, sessionID uuid.UUID, role domain.Role, content string, toolCalls []byte, clarification []byte) (domain.SessionMessage, error)
+	// AppendHiddenMessage stores a message the model reads and no client is shown.
+	AppendHiddenMessage(ctx context.Context, sessionID uuid.UUID, role domain.Role, content string) (domain.SessionMessage, error)
 	UpdateWorkspaceDir(ctx context.Context, id uuid.UUID, workspaceDir string) error
 	UpdateProjectRoot(ctx context.Context, id uuid.UUID, projectRoot string) error
 	// UpdateTitle sets the chat's display name and freezes it: autoTitled=true
@@ -36,6 +38,8 @@ type SessionStore interface {
 	FindByTaskAndAgent(ctx context.Context, taskID, agentID uuid.UUID) (domain.Session, bool, error)
 	// An UPSERT: a second park on the same session replaces the first, on the
 	// invariant that there is at most one run in flight per session.
+	// ParkPendingTurn also keeps the member ctx carries: the resumed turn may
+	// only run as them.
 	ParkPendingTurn(ctx context.Context, sessionID uuid.UUID, req domain.SessionMessageRequest, policy domain.ToolPolicy, resumeAt time.Time) error
 	// Atomically unparks one expired chat turn, oldest park first.
 	TakePendingSessionTurn(ctx context.Context, now time.Time) (domain.PendingSessionTurn, bool, error)

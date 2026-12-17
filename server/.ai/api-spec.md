@@ -144,7 +144,8 @@ A chat tool that starts background work (`audience_build`, `study_start`, writin
 **wake** on the calling session (`session.Service.WakeSessionOn`, keyed by the chat session on the tool call's
 context; a repeat is idempotent). The `WakeSweeper` (5 s) asks each kind's checker whether the work ended;
 when it did — or after `WakeTimeout` (2 h), with a "still not finished" note — it deletes the row (the claim),
-appends a `**Background update:**` user-role message (`guard.session_wake_update`) and reruns the chat turn
+appends a `**Background update:**` user-role message (`guard.session_wake_update`), marked `hidden` (migration 210: the
+model reads it, `GET /v1/sessions/{id}` leaves it out), and reruns the chat turn
 (`resumeParkedTurn`), so the agent reads the result and carries on. A session with a turn in flight is skipped
 until the next pass. Checkers are wired in `platform/runtime/audience.go`; a new kind needs a
 `domain.WakeKind*` constant, a checker and a `WakeSessionOn` call in its tool.
@@ -2073,14 +2074,35 @@ jobs another process created (`owner`) are failed with `error: "interrupted by a
   otlp_endpoint?}` → 201 `{task_id, task_key}`. `otlp_endpoint` (http/https, ≤ 2048) is required
   with `otlp_endpoint` and refused otherwise (`invalid_option`); an unknown goal is
   `invalid_option`, none `required`. Opens a `technical` task in `todo` on the component, assigned
-  to the release engineer for the component's area, titled `Enable observability: <component>
-  (<env>)` — while that task is still open (short of `done`/`released`), asking again answers it
-  instead of opening another — whose description is `observability/enable_brief.md` rendered with the component, its
-  stack, the environment's provider, bound and unbound golden signals, detected instrumentation,
-  goals and target. The brief has the release engineer define the work and open the developer's
-  task with `create_board_task` (`assignee_role: developer`), park its own card on it with
-  `update_board_task` `blocked_by`, and, woken again when it lands, verify the telemetry and
-  propose bindings and disabled rules; it never edits code.
+  to the developer for the component's area (`409 no_developer` without one), titled `Enable
+  observability: <component> (<env>)` — while that task is still open (short of
+  `done`/`released`), asking again answers it instead of opening another. Its description is
+  `observability/enable_brief.md`, rendered with the component, its stack, the provider, bound and
+  unbound golden signals, detected instrumentation, goals, target and what the conformance check
+  finds now (so the same call is the upgrade to a newer convention), and its criteria
+  `observability/enable_criteria.md`. The task is marked in `observability_instrumentation_tasks`
+  (migration 212: `task_id` PK → `board_tasks` cascade, `component_id` → `project_components`
+  cascade, `environment`): `repository.Service.UpdateTask` refuses a move of it to `released`
+  (`domain.InstrumentationGateError`, `guard.observability_instrumentation_gate`) unless what
+  arrived since the deploy conforms to the current version. `release.Finish` still finishes the
+  release; a task whose data is nonconformant or outdated gets its merge state reset and goes to
+  `need_revision` with a comment naming what is missing, and one whose data is unknown or absent
+  stays in `done` with a comment. A person's move, or a person finishing the release, is not held.
+- `GET /v1/components/:id/observability/conformance?env=` → what the connected data sources
+  returned in the last hour judged against the OpenTelemetry convention
+  (`catalog/observability/conventions/v<N>.yaml`, `docs/otel-conventions.md`): `{component_id,
+  environment, version, version_found, status, conformant, outdated, missing, invalid, unknown,
+  attributes: [{key, level, state, value?}], signals: [{id, level, state, missing}], sources:
+  [{data_source_id, name, kind, found, error?}], bound_signals, bindable, checked_at}`. `status` ∈
+  `conformant`, `nonconformant`, `unknown`, `no_data`, `not_applicable`; `state` ∈ `present`,
+  `missing`, `invalid`, `unknown`. `missing`/`invalid`/`unknown` list required names only, and a
+  name is `missing` only where a source that answers every attribute answered without it. Data is
+  judged by the version it declares (`version_found`, null when none); `outdated` is one older than
+  `version`. Kept two minutes.
+- `POST …/observability/conformance?env=` checks again and, when the data conforms, confirms the
+  suggestions its signals feed: unbound signals only, through a recipe the convention lists, on a
+  source that was judged, for the very service judged, and never where the recipe would mix two
+  environments. Answers as GET, `bound_signals` naming what was bound.
 
 **Tables.** `error_definitions` — `repository_id` (cascade), `component_id` (→
 `project_components`, cascade, nullable), `name`, `match` JSONB, `category`, `severity`, `action`,

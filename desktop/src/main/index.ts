@@ -24,6 +24,7 @@ import type {
 } from "../ipc/host.js";
 import type {
   AccountState,
+  AgentDevicesState,
   AnalyticsState,
   AppInfo,
   CloudStatus,
@@ -45,19 +46,23 @@ import { PairingStore } from "./config/pairing.js";
 import { SeededMcpServerStore } from "./config/mcp-defaults.js";
 import { McpServerStore } from "./config/mcp-servers.js";
 import { ProviderStore } from "./config/providers.js";
-import { SecretStore, type LocalSecrets } from "./config/secrets.js";
+import { forLaunch, SecretStore, type LocalSecrets } from "./config/secrets.js";
 import { SettingsStore } from "./config/settings.js";
 import { checkWorkspace, pickDirectory, pickWorkspace, reveal } from "./config/workspace.js";
 import { applicationMenuTemplate } from "./app-menu.js";
 import { registerIpc, type IpcServices } from "./ipc.js";
+import { ReflectionConsentStore } from "./config/reflection-consent.js";
+import { confirmReflection } from "./reflection-dialog.js";
 import { confirmMcpServer } from "./keys/consent.js";
 import { KeyService } from "./keys/keys.js";
 import { KeysWindow } from "./keys/window.js";
+import { confirmAgentDevices } from "./runner/devices-consent.js";
+import { readRunActivity } from "./runner/run-activity.js";
 import { launchedHidden, setLaunchAtLogin } from "./login-item.js";
 import { quitSequence } from "./quit.js";
 import { isOwnPage, isTrustedFrame } from "./sender-guard.js";
 import { APP_ORIGIN, registerAppSchemePrivileges, serveAppScheme } from "./services/app-scheme.js";
-import { binDir, dataDir } from "./services/detect.js";
+import { binDir, dataDir, executorDataDir } from "./services/detect.js";
 import { NotificationWatcher } from "./services/notifications.js";
 import {
   FEED_DEBUG_ENV,
@@ -148,12 +153,14 @@ const providerStore = new ProviderStore(app.getPath("userData"));
 const mcpServerStore = new SeededMcpServerStore(new McpServerStore(app.getPath("userData")), app.getPath("userData"), (line) =>
   console.warn(line),
 );
+const reflectionConsent = new ReflectionConsentStore(app.getPath("userData"));
 const runnerSupervisor = new RunnerSupervisor(new PairingStore(app.getPath("userData")), providerStore, {
   mcpServers: mcpServerStore,
   // The embedder is the local supervisor's and runs in both modes; the runner
   // only needs to know where it is.
   embeddings: () => (ACCOUNT_MODE_RUNS_EMBEDDER ? supervisor.embedderUrl() : Promise.resolve(null)),
   toolchainRuntime: () => toolchain.runtime(),
+  reflection: reflectionConsent,
 });
 
 /** The API-key window: this app's own page, the only one that may hand over a key. */
@@ -248,6 +255,7 @@ const modeController = new ModeController({
   startLocal: () => startLocal(),
   stopAccount: async () => {
     await runnerSupervisor.unpair();
+    setAgentDevices(false); // the next account asks for itself
   },
   pauseAccount: async () => {
     await runnerSupervisor.disconnect();
@@ -488,7 +496,7 @@ function reconfigure(): void {
 function loadSecrets(): void {
   if (secrets) return;
   try {
-    secrets = secretStore.ensure();
+    secrets = forLaunch(secretStore.ensure());
     secretsError = undefined;
   } catch (err) {
     secrets = null;
@@ -506,6 +514,17 @@ function loadSecrets(): void {
  */
 function activeSnapshot(): SupervisorSnapshot {
   return accountMode() ? runnerSupervisor.snapshot() : supervisor.snapshot();
+}
+
+function agentDevicesState(): AgentDevicesState {
+  return { allowed: settingsStore.get().agentDevices === true, inUse: runnerSupervisor.snapshot().devicesInUse ?? 0 };
+}
+
+/** The person's decision: kept on this computer, and told to a running runner, which enforces it. */
+function setAgentDevices(on: boolean): AgentDevicesState {
+  runnerSupervisor.configure(settingsStore.set({ agentDevices: on }), settingsStore.overrides());
+  runnerSupervisor.allowDevices(on);
+  return agentDevicesState();
 }
 
 function hostSnapshot(snapshot: SupervisorSnapshot = activeSnapshot()): HostRunnerSnapshot {
@@ -697,6 +716,10 @@ const services: IpcServices = {
   voiceListenCancel: (id) => voice.listenCancel(id),
   voiceSpeak: (lang, text, speed, choice) => voice.speak(lang, text, speed, choice),
   voiceSpeakCancel: (id) => voice.speakCancel(id),
+  agentDevices: agentDevicesState,
+  setAgentDevices,
+  confirmAgentDevices: () => confirmAgentDevices(shellWindow.window),
+
   analyticsState: () => analytics.state(),
   setAnalytics: (on: boolean): AnalyticsState => analytics.set(on),
   trackAnalytics: (name: string, params: Record<string, string | number>) => analytics.track(name, params),
@@ -713,6 +736,21 @@ const services: IpcServices = {
   accountMcpRemove: (name: string) => keyService.removeMcp(name),
   accountMcpConsent: (request: McpServerSetRequest) => keyService.mcpConsent(request, { keepUnsent: true }),
   confirmMcpServer: (consent) => confirmMcpServer(shellWindow.window, consent),
+
+  accountReflectionState: () => {
+    const pairing = runnerSupervisor.pairingInfo();
+    return { paired: pairing !== null, accepted: reflectionConsent.accepted(pairing) };
+  },
+  accountReflectionPairing: () => runnerSupervisor.pairingInfo(),
+  accountReflectionAccept: (asked) => {
+    reflectionConsent.accept(asked, runnerSupervisor.pairingInfo());
+    runnerSupervisor.sendReflection();
+  },
+  accountReflectionWithdraw: () => {
+    reflectionConsent.withdraw();
+    runnerSupervisor.sendReflection();
+  },
+  confirmReflection: () => confirmReflection(shellWindow.window),
 
   keysList: () => keyService.list(),
   keysSet: (request: KeySetRequest) => keyService.set(request),
@@ -760,6 +798,13 @@ const services: IpcServices = {
   unpair: async () => hostSnapshot(await runnerSupervisor.unpair()),
   pairingInfo: (): RunnerPairingSummary | null => runnerSupervisor.pairingInfo(),
   restartRunner: async () => hostSnapshot(await runnerSupervisor.restart()),
+  wakeRunner: () => {
+    if (accountMode()) runnerSupervisor.wake();
+  },
+  runnerListening: () => {
+    if (accountMode()) runnerSupervisor.wakeListening();
+  },
+  runActivity: (runId: string, afterSeq: number) => readRunActivity(executorDataDir(), runId, afterSeq),
 
   getSettings: (): HostSettings => {
     const { workspaceDir, launchAtLogin, autoConnect, notifications: prefs } = settingsStore.get();

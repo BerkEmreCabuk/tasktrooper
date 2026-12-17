@@ -123,6 +123,8 @@ export interface SupervisorSnapshot {
   blocker?: Blocker;
   /** Account mode only — the runner's tunnel to the control plane. */
   tunnel?: TunnelStatus;
+  /** Account mode only: how many simulators and emulators agents have open now. */
+  devicesInUse?: number;
 }
 
 /**
@@ -228,6 +230,8 @@ export interface UserSettings {
   accountOrigin?: string;
   /** The anonymous usage count. Absent means the build's default. */
   analytics?: boolean;
+  /** The person's yes to agents using this computer's simulators and emulators (account mode). Absent means no. */
+  agentDevices?: boolean;
 }
 
 /**
@@ -239,6 +243,38 @@ export interface AnalyticsState {
   available: boolean;
   enabled: boolean;
   forcedOff: boolean;
+}
+
+/** Whether agents may use this computer's simulators and emulators, and how many they have open. */
+export interface AgentDevicesState {
+  allowed: boolean;
+  inUse: number;
+}
+
+/**
+ * One step of a board run this computer carries out, as the executor wrote it:
+ * the server's session step and its place in the run's file.
+ */
+export interface RunActivityStep {
+  seq: number;
+  id: string;
+  run_id: string;
+  step_type: string;
+  payload: Record<string, unknown> | null;
+  created_at: string;
+}
+
+/**
+ * What this computer holds of one run's steps after `afterSeq`. `known` is
+ * false for a run this computer does not carry out; `last` is what to ask
+ * after next; `live` is false once the run's session has ended here and
+ * everything it wrote has been handed over.
+ */
+export interface RunActivityPage {
+  steps: RunActivityStep[];
+  last: number;
+  live: boolean;
+  known: boolean;
 }
 
 /**
@@ -843,4 +879,10 @@ export interface VoiceAudioEvent {
   done?: boolean;
   /** English, for the person; set only with `done`. */
   error?: string;
+}
+
+/** Whether the person of this computer's pairing accepted reflection on it. */
+export interface ReflectionConsentState {
+  paired: boolean;
+  accepted: boolean;
 }

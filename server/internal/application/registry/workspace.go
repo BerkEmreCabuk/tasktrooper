@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+
+	"github.com/makifbaysal/tasktrooper/server/internal/platform/childenv"
 )
 
 func ContextWithWorkspaceDir(ctx context.Context, dir string) context.Context {
@@ -86,6 +88,13 @@ func TaskEnvFromContext(ctx context.Context) []string {
 	return nil
 }
 
+// ContextForLimitedRun drops the calling run's own environment for a session
+// that gets none of it, and hides the person's GitHub login from it.
+func ContextForLimitedRun(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, taskEnvKey, []string(nil))
+	return ContextWithSessionEnv(ctx, map[string]string{childenv.NoGitHubLoginVar: "1"})
+}
+
 // ContextWithSessionEnv carries the session environment the run was resolved
 // with (the repository's own version pins), so a follow-up turn built from the
 // same context — a criteria or verdict sweep — hands the executor the same
@@ -104,6 +113,15 @@ func SessionEnvFromContext(ctx context.Context) map[string]string {
 		}
 	}
 	return nil
+}
+
+// WithGitHubLoginFlag appends the run's request to hide the person's GitHub
+// login, when it made one, for childenv.Agent to act on.
+func WithGitHubLoginFlag(ctx context.Context, env []string) []string {
+	if flag, ok := SessionEnvFromContext(ctx)[childenv.NoGitHubLoginVar]; ok {
+		return append(append([]string(nil), env...), childenv.NoGitHubLoginVar+"="+flag)
+	}
+	return env
 }
 
 func ContextWithSessionID(ctx context.Context, id uuid.UUID) context.Context {

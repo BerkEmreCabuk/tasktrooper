@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 
 	"github.com/rs/zerolog/log"
 )
@@ -58,7 +60,7 @@ func (s *runnerServer) readCheckoutCall(w http.ResponseWriter, r *http.Request) 
 func (s *runnerServer) checkoutRedactor(githubToken string) func([]byte) []byte {
 	held := providerSecrets(s.cfg)
 	held[githubTokenLabel] = githubToken
-	return heldSecretRedactor(s.cfg.policy, held)
+	return s.redactor(held)
 }
 
 // handleVerify forwards POST /verify to /exec/verify and streams its NDJSON
@@ -94,7 +96,7 @@ func (s *runnerServer) forwardCheckoutStream(w http.ResponseWriter, r *http.Requ
 	}
 	defer s.leaveRun()
 
-	run, releaseSlot, queued := s.queueDurable(w, r, head.ID, method)
+	run, releaseSlot, queued := s.queueDurable(w, r, head.ID, method, "")
 	if !queued {
 		return
 	}
@@ -172,16 +174,44 @@ func (s *runnerServer) handleGitLog(w http.ResponseWriter, r *http.Request) {
 // goes to the executor, which hands it to git through the environment; it is
 // scrubbed out of whatever comes back.
 func (s *runnerServer) handleCommitPush(w http.ResponseWriter, r *http.Request) {
-	s.forwardCheckoutDocument(w, r, "/exec/commit_push")
+	s.forwardLockedDocument(w, r, "/exec/commit_push")
 }
 
 // forwardCheckoutDocument is llm.complete's forwarding for a call that names a
 // checkout: one document each way, the executor's status and body passed back
 // scrubbed. Closing the request is how a caller abandons one.
 func (s *runnerServer) forwardCheckoutDocument(w http.ResponseWriter, r *http.Request, path string) {
+	s.forwardDocument(w, r, path, false)
+}
+
+// forwardLockedDocument is for a call that writes to the checkout: it waits for
+// a clone, a fetch or another write there.
+func (s *runnerServer) forwardLockedDocument(w http.ResponseWriter, r *http.Request, path string) {
+	s.forwardDocument(w, r, path, true)
+}
+
+func (s *runnerServer) forwardDocument(w http.ResponseWriter, r *http.Request, path string, locked bool) {
 	body, head, ex, ok := s.readCheckoutCall(w, r)
 	if !ok {
 		return
+	}
+	if locked {
+		dir, err := resolveInWorkspace(s.cfg.workspaceDir, head.Workspace)
+		if err != nil {
+			writeError(w, failure(codeBadRequest, "workspace: %v", err))
+			return
+		}
+		// With no folder to be in there is nothing to wait for, and the
+		// executor says so.
+		dir = checkoutRoot(s.cfg.workspaceDir, dir)
+		if _, err := os.Stat(filepath.Dir(dir)); err == nil {
+			unlock, callErr := lockCheckout(r.Context(), dir)
+			if callErr != nil {
+				writeError(w, callErr)
+				return
+			}
+			defer unlock()
+		}
 	}
 	if !s.enterRun() {
 		writeError(w, failure(codeCancelled, "this machine's tunnel session is shutting down and is not taking new calls"))

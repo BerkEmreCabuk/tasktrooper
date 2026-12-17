@@ -10,6 +10,36 @@ export const whatsNew = {
     help: "See what changed in the latest version of TaskTrooper.",
     open: "Show what's new",
   },
+  v0_3_23: {
+    title: "Add a project in one step, watch a run live, audience research runs on your computer",
+    items: {
+      addProject: "Adding a repository is one step: pick the source and setup runs by itself. The repository page leads with what needs you.",
+      liveSteps: "A task that runs on your computer shows its steps live in the task drawer instead of waiting as queued.",
+      audienceOnPc: "With an account, audiences, studies and reports are written on your own computer, with your own agent.",
+      toolsReady: "Agents no longer start a chat or a task without the board's tools, so the PM stops answering that a tool is out of reach.",
+    },
+  },
+  v0_3_22: {
+    title: "Code indexing finishes on every repository, the PM reads store reviews, macOS 13 is the minimum",
+    items: {
+      codeIndex: "Code in Turkish and other non-English text no longer fails a repository's index. If an index failed before, press Re-index in the repository's settings; a failed index now says why.",
+      setupAndScan: "The setup scan shows what it is doing and for how long, and the team step waits until all your agents have arrived.",
+      storeReviews: "The PM's idea reports compare competitors and read your app's App Store and Google Play reviews.",
+      telemetryConvention: "Agents instrument your components with OpenTelemetry by one convention, and the app names what a component's telemetry still lacks.",
+      macos13: "The macOS app now needs macOS 13 or later.",
+    },
+  },
+  v0_3_21: {
+    title: "A new English voice, steadier chats and team runs on your own computer",
+    items: {
+      englishVoice: "Agents speak English with tiny-voca: pick a female or a male voice under the language in Settings → Voice. Turkish keeps its voice, and the voice files in the app are far smaller.",
+      chatFixes: "The background update that wakes an agent no longer appears in the chat as something you wrote, and a chat whose agent stopped midway no longer stays waiting for an answer.",
+      testRepos: "The app under test can no longer use your GitHub login: previews, checks and QA run without it, so testing cannot leave new repositories in your account.",
+      safeSessions: "A session that only answers a question, such as an audience interview, no longer gets the access to your computer a task run has. The app also hands its local server its keys more safely and makes a new API key on every launch.",
+      teamRuns: "Team edition: board tasks can run on the member's own computer and carry on after the app restarts. Agents can also reflect on past work on one admin's computer, off by default; nothing changes until an admin approves it.",
+      simulators: "Team edition: agents can check mobile apps in the simulators and emulators running on your computer. Off by default, you turn it on in the desktop app's settings, and a device already in use is left alone.",
+    },
+  },
   v0_3_20: {
     title: "TaskTrooper Telemetry in Operations, a designer that draws in FigCraft, deploy markers",
     items: {
